@@ -65,6 +65,10 @@ on:
         default: ""
 
       # ==================== 功能开关 ====================
+      standby_workqueue:
+        required: false
+        type: boolean
+        default: false
       use_zram:
         required: true
         type: boolean
@@ -1838,9 +1842,26 @@ jobs:
               set -ex
               cd "$KERNEL_ROOT"
 
+              if [ "${{ inputs.android_version }}:${{ inputs.kernel_version }}" = "android16:6.12" ]; then
+                echo "ACK commit: $(git -C common rev-parse --verify HEAD)"
+                if [ -d KernelSU/.git ]; then
+                  echo "KernelSU commit: $(git -C KernelSU rev-parse --verify HEAD)"
+                fi
+              fi
+
               sed -i 's/BUILD_SYSTEM_DLKM=1/BUILD_SYSTEM_DLKM=0/' ./common/build.config.gki.aarch64
               sed -i '/MODULES_ORDER=android\/gki_aarch64_modules/d' ./common/build.config.gki.aarch64
               sed -i '/KMI_SYMBOL_LIST_STRICT_MODE/d' ./common/build.config.gki.aarch64
+
+              if [ "${{ inputs.standby_workqueue }}" = "true" ]; then
+                if [ "${{ inputs.android_version }}:${{ inputs.kernel_version }}" != "android16:6.12" ]; then
+                  echo "::error::standby_workqueue requires Android 16 / 6.12"
+                  exit 1
+                fi
+                if [ -f build/build.sh ]; then
+                  bash common/scripts/config --file "$DEFCONFIG" --enable WQ_POWER_EFFICIENT_DEFAULT
+                fi
+              fi
 
               if [ -f "build/build.sh" ]; then
                 LTO=thin BUILD_CONFIG=common/build.config.gki.aarch64 build/build.sh CC="/usr/bin/ccache clang" || exit 1
@@ -1848,7 +1869,19 @@ jobs:
               else
                 # 提取 gki_defconfig 修改到 fragment，避免 bazel trim 检查失败
                 FRAG="common/arch/arm64/configs/ksu.fragment"
-                diff "$DEFCONFIG.orig" "$DEFCONFIG" | grep '^>' | sed 's/^> //; s/^[[:space:]]*//' > "$FRAG" || true
+                if [ "${{ inputs.android_version }}:${{ inputs.kernel_version }}" = "android16:6.12" ]; then
+                  # Preserve the same configured input for both groups across retries.
+                  if [ ! -f "$LOG_DIR/standby-input.config" ]; then
+                    cp "$DEFCONFIG" "$LOG_DIR/standby-input.tmp"
+                    mv "$LOG_DIR/standby-input.tmp" "$LOG_DIR/standby-input.config"
+                  fi
+                  diff "$DEFCONFIG.orig" "$LOG_DIR/standby-input.config" | grep '^>' | sed 's/^> //; s/^[[:space:]]*//' > "$FRAG" || true
+                  if [ "${{ inputs.standby_workqueue }}" = "true" ]; then
+                    bash common/scripts/config --file "$FRAG" --enable WQ_POWER_EFFICIENT_DEFAULT
+                  fi
+                else
+                  diff "$DEFCONFIG.orig" "$DEFCONFIG" | grep '^>' | sed 's/^> //; s/^[[:space:]]*//' > "$FRAG" || true
+                fi
                 cp "$DEFCONFIG.orig" "$DEFCONFIG"
                 echo "=== KSU Fragment 内容 ==="
                 cat "$FRAG"
@@ -1865,6 +1898,22 @@ jobs:
                 fi
                 tools/bazel build --disk_cache=/home/runner/.cache/bazel --config=fast $LTO_FLAG $FRAG_FLAG //common:kernel_aarch64_dist || exit 1
                 strings ./bazel-bin/common/kernel_aarch64/Image | grep 'Linux version'
+              fi
+
+              if [ "${{ inputs.android_version }}:${{ inputs.kernel_version }}" = "android16:6.12" ]; then
+                if [ -f build/build.sh ]; then
+                  IMAGE="out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/dist/Image"
+                else
+                  IMAGE="bazel-bin/common/kernel_aarch64/Image"
+                fi
+                if [ "${{ inputs.standby_workqueue }}" = "true" ]; then
+                  common/scripts/extract-ikconfig "$IMAGE" > "$LOG_DIR/standby-effective.config"
+                  grep -Fx 'CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y' "$LOG_DIR/standby-effective.config"
+                elif common/scripts/extract-ikconfig "$IMAGE" > "$LOG_DIR/standby-effective.config"; then
+                  grep -E '^(CONFIG_WQ_POWER_EFFICIENT_DEFAULT=|# CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set$)' "$LOG_DIR/standby-effective.config"                     || echo '::warning::Workqueue setting missing from the built image config'
+                else
+                  echo '::warning::Could not extract workqueue setting from the built image'
+                fi
               fi
 
               echo "当前 KSU 最新提交日期: ${KSU_LATEST_COMMIT_DATE}"

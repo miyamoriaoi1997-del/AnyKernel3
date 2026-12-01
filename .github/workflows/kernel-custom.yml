@@ -358,6 +358,11 @@ on:
         default: "关闭"
 
       # ==================== 功能开关 ====================
+      standby_workqueue:
+        description: "实验：启用节能工作队列（仅 Android 16 / 6.12）"
+        required: false
+        type: boolean
+        default: false
       use_zram:
         description: "启用 ZRAM 压缩算法（仅 5.10~6.6，6.12/6.18 不支持）"
         required: true
@@ -564,6 +569,7 @@ jobs:
       ksu_cert_hash: ${{ needs.get-ksu-manager.outputs.managerCertHash }}
       version: ${{ inputs.version || '' }}
       build_time: ${{ inputs.build_time || '' }}
+      standby_workqueue: ${{ inputs.standby_workqueue }}
       use_zram: ${{ inputs.use_zram }}
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
