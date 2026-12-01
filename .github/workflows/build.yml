@@ -77,6 +77,10 @@ on:
         description: 'Build from the resolved Nova 6.12.69 Xiaomi 17 ABI baseline manifest'
         type: boolean
         default: false
+      xiaomi17_sfi:
+        description: 'Compile the experimental Xiaomi-style SFI queue controls'
+        type: boolean
+        default: false
       use_zram:
         required: true
         type: boolean
@@ -425,6 +429,20 @@ jobs:
 
           echo "REMOTE_BRANCH=$REMOTE_BRANCH" >> $GITHUB_ENV
 
+      - name: Apply Xiaomi 17 SFI candidate
+        if: inputs.xiaomi17_sfi
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          if [ "${{ inputs.xiaomi17_pinned_manifest }}:${{ inputs.standby_workqueue }}:${{ inputs.standby_ab_group }}" != 'true:true:B-on' ]; then
+            echo '::error::The SFI candidate requires the pinned Xiaomi 17 WQ-on baseline'
+            exit 1
+          fi
+          patch="$GITHUB_WORKSPACE/data/xiaomi17/sfi-tag-limit.patch"
+          git apply --check "$patch"
+          git apply "$patch"
+          mkdir -p "$GITHUB_WORKSPACE/build-logs"
+          sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-sfi-patch.sha256"
+
       - name: 提取实际子版本号
         run: |
           ACTUAL_SUBLEVEL="${{ inputs.sub_level }}"
@@ -758,6 +776,9 @@ jobs:
             AK3_NAME="${{ inputs.ksu_variant }}-${KSU_VERSION}-${CONFIG}"
           else
             AK3_NAME="${{ inputs.ksu_variant }}_kernel-${CONFIG}"
+          fi
+          if [ "${{ inputs.xiaomi17_sfi }}" = "true" ]; then
+            AK3_NAME="${AK3_NAME}-SFI-experimental"
           fi
           echo "AK3_NAME=$AK3_NAME" >> $GITHUB_ENV
           echo "AnyKernel3 命名: $AK3_NAME"
@@ -1951,6 +1972,9 @@ jobs:
                   elif [ -n "$AB_GROUP" ]; then
                     bash common/scripts/config --file "$FRAG" --disable WQ_POWER_EFFICIENT_DEFAULT
                   fi
+                  if [ "${{ inputs.xiaomi17_sfi }}" = "true" ]; then
+                    bash common/scripts/config --file "$FRAG" --enable NOVA_XIAOMI_BLK_SFI
+                  fi
                 else
                   diff "$DEFCONFIG.orig" "$DEFCONFIG" | grep '^>' | sed 's/^> //; s/^[[:space:]]*//' > "$FRAG" || true
                 fi
@@ -1992,6 +2016,10 @@ jobs:
                   fi
                   common/scripts/extract-ikconfig "$IMAGE" > "$LOG_DIR/standby-effective.config"
                   grep -Fx 'CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y' "$LOG_DIR/standby-effective.config"
+                  if [ "${{ inputs.xiaomi17_sfi }}" = "true" ]; then
+                    grep -Fx 'CONFIG_NOVA_XIAOMI_BLK_SFI=y' "$LOG_DIR/standby-effective.config" || exit 1
+                    LC_ALL=C grep -aFq 'sfi_tag_limit_threshold' "$IMAGE" || exit 1
+                  fi
                 elif [ "$AB_GROUP" = A-off ]; then
                   common/scripts/extract-ikconfig "$IMAGE" > "$LOG_DIR/standby-effective.config"
                   grep -Fx '# CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set' "$LOG_DIR/standby-effective.config"
@@ -2196,6 +2224,7 @@ jobs:
             build-logs/standby-manifest.xml
             build-logs/standby-sources.txt
             build-logs/standby-effective.config
+            build-logs/xiaomi17-sfi-patch.sha256
 
       - name: Upload GKI export CRC evidence
         if: inputs.standby_ab_group == 'B-on'

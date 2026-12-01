@@ -1,0 +1,269 @@
+Subject: [PATCH] block: adapt Xiaomi-style SFI background tag limits for Nova
+
+Based on Cloud_Yun's Xiaomi SFI reconstruction in LunarKernel vendor OSS,
+commit 005e022c4b636df3ea67803cc7b746ce226336e7, under GPL-2.0-only.
+Use private slab storage for the per-queue state, keep discard controls
+untouched, and use the cgroup name fallback from Lunar's sfi.c.
+
+---
+diff --git a/block/Kconfig b/block/Kconfig
+index 5b623b8..138a467 100644
+--- a/block/Kconfig
++++ b/block/Kconfig
+@@ -26,6 +26,14 @@ menuconfig BLOCK
+ 
+ if BLOCK
+ 
++config NOVA_XIAOMI_BLK_SFI
++	bool "Xiaomi-style background block tag limit"
++	depends on CPUSETS
++	help
++	  Expose per-queue controls for limiting background cpuset tasks
++	  when the normal request tag bitmap is near capacity. The limit
++	  starts disabled for each queue.
++
+ config BLOCK_LEGACY_AUTOLOAD
+ 	bool "Legacy autoloading support"
+ 	default y
+diff --git a/block/Makefile b/block/Makefile
+index ddfd21c..0cc7129 100644
+--- a/block/Makefile
++++ b/block/Makefile
+@@ -38,3 +38,5 @@ obj-$(CONFIG_BLK_INLINE_ENCRYPTION)	+= blk-crypto.o blk-crypto-profile.o \
+ 					   blk-crypto-sysfs.o
+ obj-$(CONFIG_BLK_INLINE_ENCRYPTION_FALLBACK)	+= blk-crypto-fallback.o
+ obj-$(CONFIG_BLOCK_HOLDER_DEPRECATED)	+= holder.o
++
++obj-$(CONFIG_NOVA_XIAOMI_BLK_SFI) += blk-sfi.o
+diff --git a/block/blk-core.c b/block/blk-core.c
+index c410e0f..d12feaa 100644
+--- a/block/blk-core.c
++++ b/block/blk-core.c
+@@ -1311,7 +1311,15 @@ int __init blk_dev_init(void)
+ 	if (!kblockd_workqueue)
+ 		panic("Failed to create kblockd\n");
+ 
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++	BUILD_BUG_ON(offsetof(struct blk_sfi_queue, queue) != 0);
++	blk_requestq_cachep = kmem_cache_create("request_queue",
++					       sizeof(struct blk_sfi_queue),
++					       __alignof__(struct blk_sfi_queue),
++					       SLAB_PANIC, NULL);
++#else
+ 	blk_requestq_cachep = KMEM_CACHE(request_queue, SLAB_PANIC);
++#endif
+ 
+ 	blk_debugfs_root = debugfs_create_dir("block", NULL);
+ 
+diff --git a/block/blk-mq-tag.c b/block/blk-mq-tag.c
+index 72f1bda..8b29dd2 100644
+--- a/block/blk-mq-tag.c
++++ b/block/blk-mq-tag.c
+@@ -118,6 +118,37 @@ static int __blk_mq_get_tag(struct blk_mq_alloc_data *data,
+ 		return __sbitmap_queue_get(bt);
+ }
+ 
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++/*
++ * Xiaomi SFI tag limit: while it is on, tasks in a cpuset whose name starts
++ * with "background" get no tag from @bt once at most threshold of its
++ * bitmap tags are free. Blocking callers then retry after msleep(3) in
++ * __blk_mq_alloc_requests(). Unlike the stock kernel, an idle @bt always
++ * hands out a tag, so a threshold of nr_requests (which the node accepts)
++ * slows those tasks down to one request at a time instead of retrying
++ * forever.
++ */
++static bool blk_sfi_tag_limited(struct blk_mq_alloc_data *data,
++				struct sbitmap_queue *bt)
++{
++	struct request_queue *q = data->q;
++	struct blk_sfi *sfi = blk_sfi(q);
++	unsigned int used, depth;
++
++	if (data->flags & BLK_MQ_REQ_RESERVED ||
++	    !test_bit(BLK_SFI_TAG_LIMIT, &sfi->flags))
++		return false;
++
++	used = sbitmap_weight(&bt->sb);
++	depth = READ_ONCE(bt->sb.depth);
++	if (!used || (depth > used &&
++	             depth - used > READ_ONCE(sfi->threshold)))
++		return false;
++
++	return blk_sfi_background_task();
++}
++#endif
++
+ unsigned long blk_mq_get_tags(struct blk_mq_alloc_data *data, int nr_tags,
+ 			      unsigned int *offset)
+ {
+@@ -128,11 +159,18 @@ unsigned long blk_mq_get_tags(struct blk_mq_alloc_data *data, int nr_tags,
+ 	if (data->shallow_depth ||data->flags & BLK_MQ_REQ_RESERVED ||
+ 	    data->hctx->flags & BLK_MQ_F_TAG_QUEUE_SHARED)
+ 		return 0;
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++	/* Fall back to single allocations for background I/O on this queue. */
++	if (test_bit(BLK_SFI_TAG_LIMIT, &blk_sfi(data->q)->flags) &&
++	    blk_sfi_background_task())
++		return 0;
++#endif
+ 	ret = __sbitmap_queue_get_batch(bt, nr_tags, offset);
+ 	*offset += tags->nr_reserved_tags;
+ 	return ret;
+ }
+ 
++
+ unsigned int blk_mq_get_tag(struct blk_mq_alloc_data *data)
+ {
+ 	struct blk_mq_tags *tags = blk_mq_tags_from_data(data);
+@@ -154,6 +192,11 @@ unsigned int blk_mq_get_tag(struct blk_mq_alloc_data *data)
+ 		tag_offset = tags->nr_reserved_tags;
+ 	}
+ 
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++	if (blk_sfi_tag_limited(data, bt))
++		return BLK_MQ_NO_TAG;
++#endif
++
+ 	tag = __blk_mq_get_tag(data, bt);
+ 	if (tag != BLK_MQ_NO_TAG)
+ 		goto found_tag;
+diff --git a/block/blk-sfi.c b/block/blk-sfi.c
+new file mode 100644
+index 0000000..aae2e72
+--- /dev/null
++++ b/block/blk-sfi.c
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Adapted from LunarKernel Developers' Xiaomi SFI cpuset check. */
++#include <linux/blkdev.h>
++#include <linux/cgroup.h>
++#include <linux/rcupdate.h>
++#include <linux/sched.h>
++#include <linux/string.h>
++
++#include "blk.h"
++
++bool blk_sfi_background_task(void)
++{
++	char name[16];
++
++	rcu_read_lock();
++	cgroup_name(task_css(current, cpuset_cgrp_id)->cgroup, name,
++		    sizeof(name));
++	rcu_read_unlock();
++
++	return !strncmp(name, "background", 10);
++}
+diff --git a/block/blk-sysfs.c b/block/blk-sysfs.c
+index a5b6bcd..a27fd75 100644
+--- a/block/blk-sysfs.c
++++ b/block/blk-sysfs.c
+@@ -78,6 +78,51 @@ queue_requests_store(struct gendisk *disk, const char *page, size_t count)
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++static ssize_t sfi_tag_limit_show(struct gendisk *disk, char *page)
++{
++	return sysfs_emit(page, "%u\n",
++			  (unsigned int)test_bit(BLK_SFI_TAG_LIMIT,
++						 &blk_sfi(disk->queue)->flags));
++}
++
++static ssize_t sfi_tag_limit_store(struct gendisk *disk, const char *page,
++				   size_t count)
++{
++	struct blk_sfi *sfi = blk_sfi(disk->queue);
++	unsigned long value;
++	ssize_t ret = queue_var_store(&value, page, count);
++
++	if (ret < 0)
++		return ret;
++	if (value)
++		set_bit(BLK_SFI_TAG_LIMIT, &sfi->flags);
++	else
++		clear_bit(BLK_SFI_TAG_LIMIT, &sfi->flags);
++	return count;
++}
++
++static ssize_t sfi_tag_limit_threshold_show(struct gendisk *disk, char *page)
++{
++	return sysfs_emit(page, "%u\n",
++			  READ_ONCE(blk_sfi(disk->queue)->threshold));
++}
++
++static ssize_t sfi_tag_limit_threshold_store(struct gendisk *disk,
++					    const char *page, size_t count)
++{
++	struct request_queue *q = disk->queue;
++	unsigned long value;
++	ssize_t ret = queue_var_store(&value, page, count);
++
++	if (ret < 0)
++		return ret;
++	WRITE_ONCE(blk_sfi(q)->threshold,
++		   min_t(unsigned long, value, READ_ONCE(q->nr_requests)));
++	return count;
++}
++#endif
++
+ static ssize_t queue_ra_show(struct gendisk *disk, char *page)
+ {
+ 	return queue_var_show(disk->bdi->ra_pages << (PAGE_SHIFT - 10), page);
+@@ -448,6 +493,11 @@ QUEUE_RO_ENTRY(queue_max_write_zeroes_sectors, "write_zeroes_max_bytes");
+ QUEUE_RO_ENTRY(queue_zone_append_max, "zone_append_max_bytes");
+ QUEUE_RO_ENTRY(queue_zone_write_granularity, "zone_write_granularity");
+ 
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++QUEUE_RW_ENTRY(sfi_tag_limit, "sfi_tag_limit");
++QUEUE_RW_ENTRY(sfi_tag_limit_threshold, "sfi_tag_limit_threshold");
++#endif
++
+ QUEUE_RO_ENTRY(queue_zoned, "zoned");
+ QUEUE_RO_ENTRY(queue_nr_zones, "nr_zones");
+ QUEUE_RO_ENTRY(queue_max_open_zones, "max_open_zones");
+@@ -590,6 +640,10 @@ static struct attribute *queue_attrs[] = {
+ 	&queue_poll_delay_entry.attr,
+ 	&queue_virt_boundary_mask_entry.attr,
+ 	&queue_dma_alignment_entry.attr,
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++	&sfi_tag_limit_entry.attr,
++	&sfi_tag_limit_threshold_entry.attr,
++#endif
+ 	NULL,
+ };
+ 
+diff --git a/block/blk.h b/block/blk.h
+index 0913678..65e93df 100644
+--- a/block/blk.h
++++ b/block/blk.h
+@@ -18,6 +18,28 @@ struct elevator_type;
+ /* Max future timer expiry for timeouts */
+ #define BLK_MAX_TIMEOUT		(5 * HZ)
+ 
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++#define BLK_SFI_TAG_LIMIT 0
++
++struct blk_sfi {
++	unsigned long flags;
++	unsigned int threshold;
++};
++
++/* Keep request_queue at the slab allocation address for both free paths. */
++struct blk_sfi_queue {
++	struct request_queue queue;
++	struct blk_sfi sfi;
++};
++
++static inline struct blk_sfi *blk_sfi(struct request_queue *q)
++{
++	return &container_of(q, struct blk_sfi_queue, queue)->sfi;
++}
++
++bool blk_sfi_background_task(void);
++#endif
++
+ extern struct dentry *blk_debugfs_root;
+ 
+ struct blk_flush_queue {
