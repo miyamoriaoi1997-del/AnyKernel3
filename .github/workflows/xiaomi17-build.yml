@@ -178,6 +178,7 @@ jobs:
       build_time: 'Tue Dec 1 23:59:48 UTC 2026'
       standby_workqueue: true
       standby_ab_group: B-on
+      xiaomi17_pinned_manifest: true
       use_zram: ${{ false }}
       use_bbg: ${{ false }}
       use_net_enhance: ${{ true }}

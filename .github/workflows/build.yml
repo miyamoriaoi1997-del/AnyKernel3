@@ -73,6 +73,10 @@ on:
         required: false
         type: string
         default: ''
+      xiaomi17_pinned_manifest:
+        description: 'Build from the resolved Nova 6.12.69 Xiaomi 17 ABI baseline manifest'
+        type: boolean
+        default: false
       use_zram:
         required: true
         type: boolean
@@ -330,10 +334,16 @@ jobs:
 
           $REPO init --depth=1 -u https://android.googlesource.com/kernel/manifest -b common-${FORMATTED_BRANCH} --repo-rev=v2.16
 
-          REMOTE_BRANCH=$(git ls-remote https://android.googlesource.com/kernel/common ${FORMATTED_BRANCH})
           DEFAULT_MANIFEST_PATH=.repo/manifests/default.xml
+          REMOTE_BRANCH=$(git ls-remote https://android.googlesource.com/kernel/common ${FORMATTED_BRANCH})
 
-          if grep -q deprecated <<< $REMOTE_BRANCH; then
+          if [ "${{ inputs.xiaomi17_pinned_manifest }}" = "true" ]; then
+            if [[ "$FORMATTED_BRANCH" != android16-6.12-2026-03 ]]; then
+              echo '::error::The Xiaomi 17 pinned manifest requires android16-6.12-2026-03'
+              exit 1
+            fi
+            cp "$GITHUB_WORKSPACE/data/xiaomi17/nova-6.12.69.xml" "$DEFAULT_MANIFEST_PATH"
+          elif grep -q deprecated <<< $REMOTE_BRANCH; then
             echo "检测到已弃用的分支: $FORMATTED_BRANCH"
             sed -i "s/\"${FORMATTED_BRANCH}\"/\"deprecated\/${FORMATTED_BRANCH}\"/g" $DEFAULT_MANIFEST_PATH
           elif [[ -z "$REMOTE_BRANCH" ]]; then
@@ -388,6 +398,30 @@ jobs:
                 || echo "::warning title=repo sync 完整性守卫::重同步 $PROJECT_DIR 失败，继续构建"
             fi
           done
+
+          if [ "${{ inputs.xiaomi17_pinned_manifest }}" = "true" ]; then
+            "$REPO" manifest -r -o "$RUNNER_TEMP/xiaomi17-resolved.xml"
+            python3 - "$DEFAULT_MANIFEST_PATH" "$RUNNER_TEMP/xiaomi17-resolved.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          def projects(filename):
+              return {
+                  (p.attrib['name'], p.get('path', p.attrib['name'])): p.attrib['revision']
+                  for p in ET.parse(filename).getroot().iter('project')
+              }
+
+          expected, actual = map(projects, sys.argv[1:])
+          differences = [
+              f'{name} ({path}): {expected.get((name, path))} -> {actual.get((name, path))}'
+              for name, path in sorted(expected.keys() | actual.keys())
+              if expected.get((name, path)) != actual.get((name, path))
+          ]
+          if differences:
+              sys.exit('Xiaomi 17 source revision mismatch:\n' + '\n'.join(differences))
+          print(f'Verified {len(actual)} pinned Xiaomi 17 source projects')
+          PY
+          fi
 
           echo "REMOTE_BRANCH=$REMOTE_BRANCH" >> $GITHUB_ENV
 
