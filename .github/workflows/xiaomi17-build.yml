@@ -1,10 +1,10 @@
-name: Xiaomi 17 standby build
+name: Xiaomi 17 Nova network build
 permissions:
   contents: write
   actions: write
 on:
   push:
-    branches: [xiaomi17-standby-6.12.69]
+    branches: [xiaomi17-nova-6.12.69]
 
 jobs:
   resolve-version:
@@ -167,7 +167,7 @@ jobs:
       sub_level: ${{ needs.resolve-version.outputs.sub_level }}
       os_patch_level: ${{ needs.resolve-version.outputs.os_patch_level }}
       revision: "r1"
-      ksu_variant: ${{ 'FinaSU' }}
+      ksu_variant: ${{ 'SukiSU-Nova' }}
       build_channel: ${{ '正式 (Release)' }}
       # 内核侧 KernelSU 检出到官方最新上传 Manager 构建的同一提交，
       # 使内核 KSU 版本与拉取的管理器安装包严格一致（BakaSU / FinaSU 生效）
@@ -179,7 +179,7 @@ jobs:
       standby_workqueue: ${{ true }}
       use_zram: ${{ false }}
       use_bbg: ${{ false }}
-      use_net_enhance: ${{ false }}
+      use_net_enhance: ${{ true }}
       use_kpm: ${{ false || false }}
       use_rekernel: ${{ false || false }}
       use_nomount: ${{ false || false }}
@@ -196,13 +196,13 @@ jobs:
     uses: ./.github/workflows/get-manager.yml
     secrets: inherit
     with:
-      kernelsu_variant: ${{ 'FinaSU' }}
+      kernelsu_variant: ${{ 'SukiSU-Nova' }}
       build_channel: ${{ '正式 (Release)' }}
       ksu_mode: ${{ '关闭' }}
       use_nomount: ${{ false || false }}
       use_zram: ${{ false }}
       use_bbg: ${{ false }}
-      use_net_enhance: ${{ false }}
+      use_net_enhance: ${{ true }}
       use_rekernel: ${{ false }}
       use_kpm: ${{ false }}
       cve_2026_43499_patch: ${{ false }}
