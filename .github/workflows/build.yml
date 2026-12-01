@@ -1871,7 +1871,7 @@ jobs:
                   A-off:false|B-on:true) ;;
                   *) echo 'Invalid workqueue experiment group'; exit 1 ;;
                 esac
-                repo manifest -r -o "$LOG_DIR/standby-manifest.xml"
+                "$REPO" manifest -r -o "$LOG_DIR/standby-manifest.xml"
                 {
                   printf 'Workflow %s\n' "$GITHUB_SHA"
                   for item in KernelSU; do
