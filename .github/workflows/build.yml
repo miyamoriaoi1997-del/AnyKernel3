@@ -1936,6 +1936,12 @@ jobs:
                 fi
                 tools/bazel build --disk_cache=/home/runner/.cache/bazel --config=fast $LTO_FLAG $FRAG_FLAG //common:kernel_aarch64_dist || exit 1
                 strings ./bazel-bin/common/kernel_aarch64/Image | grep 'Linux version'
+                if [ "$AB_GROUP" = B-on ]; then
+                  SYMVERS=bazel-bin/common/kernel_aarch64/vmlinux.symvers
+                  [ -s "$SYMVERS" ] || { echo "::error::Missing GKI export CRCs: $SYMVERS"; exit 1; }
+                  cp "$SYMVERS" "$LOG_DIR/vmlinux.symvers" || exit 1
+                  sha256sum bazel-bin/common/kernel_aarch64/Image > "$LOG_DIR/abi-image.sha256" || exit 1
+                fi
               fi
 
               if [ "${{ inputs.android_version }}:${{ inputs.kernel_version }}" = "android16:6.12" ]; then
@@ -2156,3 +2162,13 @@ jobs:
             build-logs/standby-manifest.xml
             build-logs/standby-sources.txt
             build-logs/standby-effective.config
+
+      - name: Upload GKI export CRC evidence
+        if: inputs.standby_ab_group == 'B-on'
+        uses: actions/upload-artifact@v6
+        with:
+          name: Nova-GKI-export-CRCs
+          if-no-files-found: error
+          path: |
+            build-logs/vmlinux.symvers
+            build-logs/abi-image.sha256

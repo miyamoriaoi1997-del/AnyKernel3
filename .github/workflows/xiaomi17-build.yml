@@ -1,10 +1,10 @@
-name: Xiaomi 17 Nova workqueue A/B
+name: Xiaomi 17 Nova ABI baseline
 permissions:
   contents: write
   actions: write
 on:
   push:
-    branches: [xiaomi17-nova-workqueue-ab]
+    branches: [xiaomi17-nova-stock-fusion]
 
 jobs:
   resolve-version:
@@ -155,15 +155,7 @@ jobs:
           PY
 
   build-custom-kernel:
-    name: "Nova workqueue ${{ matrix.group }}"
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - group: A-off
-            workqueue: false
-          - group: B-on
-            workqueue: true
+    name: Nova ABI baseline
     needs: [resolve-version, get-ksu-manager]
     # 管理器拉取失败时不阻塞内核构建（ksuCommit 为空则内核跟随 main HEAD）
     if: ${{ !cancelled() && needs.resolve-version.result == 'success' }}
@@ -184,8 +176,8 @@ jobs:
       ksu_cert_hash: ${{ needs.get-ksu-manager.outputs.managerCertHash }}
       version: ${{ '' || '' }}
       build_time: 'Tue Dec 1 23:59:48 UTC 2026'
-      standby_workqueue: ${{ matrix.workqueue }}
-      standby_ab_group: ${{ matrix.group }}
+      standby_workqueue: true
+      standby_ab_group: B-on
       use_zram: ${{ false }}
       use_bbg: ${{ false }}
       use_net_enhance: ${{ true }}
