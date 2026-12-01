@@ -69,6 +69,10 @@ on:
         required: false
         type: boolean
         default: false
+      standby_ab_group:
+        required: false
+        type: string
+        default: ''
       use_zram:
         required: true
         type: boolean
@@ -307,6 +311,7 @@ jobs:
 
           echo "克隆 AnyKernel3..."
           clone_with_retry https://github.com/WildKernels/AnyKernel3.git AnyKernel3 -b "$ANYKERNEL_BRANCH"
+          echo "AK3_TEMPLATE_COMMIT=$(git -C AnyKernel3 rev-parse --verify HEAD)" >> "$GITHUB_ENV"
           rm -rf AnyKernel3/.git
 
           echo "准备补丁资源..."
@@ -1820,6 +1825,7 @@ jobs:
         id: compile_kernel
         env:
           KERNEL_VERSION_OVERRIDE: ${{ inputs.version }}
+          STANDBY_AB_GROUP: ${{ inputs.standby_ab_group }}
         uses: nick-fields/retry@v4
         with:
           shell: bash
@@ -1858,6 +1864,27 @@ jobs:
                 fi
               fi
 
+              AB_GROUP="$STANDBY_AB_GROUP"
+              if [ -n "$AB_GROUP" ]; then
+                [[ "${{ inputs.android_version }}:${{ inputs.kernel_version }}" == android16:6.12 && ! -f build/build.sh ]]
+                case "$AB_GROUP:${{ inputs.standby_workqueue }}" in
+                  A-off:false|B-on:true) ;;
+                  *) echo 'Invalid workqueue experiment group'; exit 1 ;;
+                esac
+                repo manifest -r -o "$LOG_DIR/standby-manifest.xml"
+                {
+                  printf 'Workflow %s\n' "$GITHUB_SHA"
+                  for item in KernelSU; do
+                    id=$(git -C "$item" rev-parse --verify HEAD)
+                    printf '%s %s\n' "$item" "$id"
+                  done
+                  printf 'AnyKernel3 %s\n' "$AK3_TEMPLATE_COMMIT"
+                   for item in kernel_patches susfs4ksu kernel-build-tools mkbootimg SukiSU_patch Action-Build; do
+                    id=$(git -C "$GITHUB_WORKSPACE/$item" rev-parse --verify HEAD)
+                    printf '%s %s\n' "$item" "$id"
+                  done
+                } > "$LOG_DIR/standby-sources.txt"
+              fi
               sed -i 's/BUILD_SYSTEM_DLKM=1/BUILD_SYSTEM_DLKM=0/' ./common/build.config.gki.aarch64
               sed -i '/MODULES_ORDER=android\/gki_aarch64_modules/d' ./common/build.config.gki.aarch64
               sed -i '/KMI_SYMBOL_LIST_STRICT_MODE/d' ./common/build.config.gki.aarch64
@@ -1887,6 +1914,8 @@ jobs:
                   diff "$DEFCONFIG.orig" "$LOG_DIR/standby-input.config" | grep '^>' | sed 's/^> //; s/^[[:space:]]*//' > "$FRAG" || true
                   if [ "${{ inputs.standby_workqueue }}" = "true" ]; then
                     bash common/scripts/config --file "$FRAG" --enable WQ_POWER_EFFICIENT_DEFAULT
+                  elif [ -n "$AB_GROUP" ]; then
+                    bash common/scripts/config --file "$FRAG" --disable WQ_POWER_EFFICIENT_DEFAULT
                   fi
                 else
                   diff "$DEFCONFIG.orig" "$DEFCONFIG" | grep '^>' | sed 's/^> //; s/^[[:space:]]*//' > "$FRAG" || true
@@ -1923,6 +1952,9 @@ jobs:
                   fi
                   common/scripts/extract-ikconfig "$IMAGE" > "$LOG_DIR/standby-effective.config"
                   grep -Fx 'CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y' "$LOG_DIR/standby-effective.config"
+                elif [ "$AB_GROUP" = A-off ]; then
+                  common/scripts/extract-ikconfig "$IMAGE" > "$LOG_DIR/standby-effective.config"
+                  grep -Fx '# CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set' "$LOG_DIR/standby-effective.config"
                 elif common/scripts/extract-ikconfig "$IMAGE" > "$LOG_DIR/standby-effective.config"; then
                   grep -E '^(CONFIG_WQ_POWER_EFFICIENT_DEFAULT=|# CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set$)' "$LOG_DIR/standby-effective.config"                     || echo '::warning::Workqueue setting missing from the built image config'
                 else
@@ -2099,7 +2131,7 @@ jobs:
         if: inputs.artifact_upload_mode == '上传全部'
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ env.AK3_NAME }}-AnyKernel3
+          name: ${{ env.AK3_NAME }}${{ inputs.standby_ab_group && format('-{0}', inputs.standby_ab_group) || '' }}-AnyKernel3
           path: |
             *AnyKernel3.zip
             *.img
@@ -2113,3 +2145,14 @@ jobs:
           path: patch-rejects/
           if-no-files-found: ignore
           compression-level: 9
+
+      - name: Upload workqueue experiment evidence
+        if: inputs.standby_ab_group != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: Workqueue-${{ inputs.standby_ab_group }}-evidence
+          if-no-files-found: error
+          path: |
+            build-logs/standby-manifest.xml
+            build-logs/standby-sources.txt
+            build-logs/standby-effective.config

@@ -1,10 +1,10 @@
-name: Xiaomi 17 Nova network build
+name: Xiaomi 17 Nova workqueue A/B
 permissions:
   contents: write
   actions: write
 on:
   push:
-    branches: [xiaomi17-nova-6.12.69]
+    branches: [xiaomi17-nova-workqueue-ab]
 
 jobs:
   resolve-version:
@@ -155,7 +155,15 @@ jobs:
           PY
 
   build-custom-kernel:
-    name: "${{ needs.resolve-version.outputs.kernel_full }}-${{ needs.resolve-version.outputs.android_version }}-${{ needs.resolve-version.outputs.os_patch_level }}"
+    name: "Nova workqueue ${{ matrix.group }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: A-off
+            workqueue: false
+          - group: B-on
+            workqueue: true
     needs: [resolve-version, get-ksu-manager]
     # 管理器拉取失败时不阻塞内核构建（ksuCommit 为空则内核跟随 main HEAD）
     if: ${{ !cancelled() && needs.resolve-version.result == 'success' }}
@@ -175,8 +183,9 @@ jobs:
       ksu_cert_size: ${{ needs.get-ksu-manager.outputs.managerCertSize }}
       ksu_cert_hash: ${{ needs.get-ksu-manager.outputs.managerCertHash }}
       version: ${{ '' || '' }}
-      build_time: ${{ '' || '' }}
-      standby_workqueue: ${{ true }}
+      build_time: '2026-12-01 23:59:48'
+      standby_workqueue: ${{ matrix.workqueue }}
+      standby_ab_group: ${{ matrix.group }}
       use_zram: ${{ false }}
       use_bbg: ${{ false }}
       use_net_enhance: ${{ true }}
