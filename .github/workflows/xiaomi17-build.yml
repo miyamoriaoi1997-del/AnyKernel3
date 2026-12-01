@@ -183,7 +183,7 @@ jobs:
       ksu_cert_size: ${{ needs.get-ksu-manager.outputs.managerCertSize }}
       ksu_cert_hash: ${{ needs.get-ksu-manager.outputs.managerCertHash }}
       version: ${{ '' || '' }}
-      build_time: '2026-12-01 23:59:48'
+      build_time: 'Tue Dec 1 23:59:48 UTC 2026'
       standby_workqueue: ${{ matrix.workqueue }}
       standby_ab_group: ${{ matrix.group }}
       use_zram: ${{ false }}
