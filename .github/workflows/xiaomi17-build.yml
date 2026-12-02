@@ -1,11 +1,11 @@
-name: Xiaomi 17 Nova SFI candidate
+name: Xiaomi 17 Nova vendor LZ4P candidate
 permissions:
   contents: write
   actions: write
 on:
   workflow_dispatch:
   push:
-    branches: [xiaomi17-nova-storage-port]
+    branches: [xiaomi17-nova-lz4p-crypto]
 
 jobs:
   resolve-version:
@@ -183,6 +183,7 @@ jobs:
       xiaomi17_sfi: true
       xiaomi17_fq_codel: true
       xiaomi17_fast_discard: true
+      xiaomi17_lz4p_crypto: true
       use_zram: ${{ false }}
       use_bbg: ${{ false }}
       use_net_enhance: ${{ true }}
