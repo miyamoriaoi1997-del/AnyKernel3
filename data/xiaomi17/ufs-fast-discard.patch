@@ -1,0 +1,186 @@
+Port of community Rodin fastdiscard by omajili-manbu.
+Source: https://github.com/omajili-manbu/Xiaomi_Rodin_Kernel_Enhance/commit/5cf6828c3fea7877206f71dbf935fa838321feb4
+Base: ACK 67990037d1dc2e699900b12b5f4cefc8c92fa7de
+
+diff --git a/drivers/scsi/Kconfig b/drivers/scsi/Kconfig
+--- a/drivers/scsi/Kconfig
++++ b/drivers/scsi/Kconfig
+@@ -245,6 +245,16 @@
+ 	depends on SCSI && KUNIT
+ 	default KUNIT_ALL_TESTS
+ 
++config NOVA_UFS_FAST_DISCARD
++	bool "Experimental multi-descriptor UNMAP on UFS disks"
++	depends on BLK_DEV_SD
++	default n
++	help
++	  Allow the sd driver to combine multiple discard ranges into one
++	  UNMAP command on UFS devices that advertise support. At boot,
++	  sd_mod.ufs_unmap_max_descriptors=N opts into a descriptor limit
++	  of at most N. The default (0) retains single-range discard.
++
+ menu "SCSI Transports"
+ 	depends on SCSI
+ 
+diff --git a/drivers/scsi/sd.c b/drivers/scsi/sd.c
+--- a/drivers/scsi/sd.c
++++ b/drivers/scsi/sd.c
+@@ -842,6 +842,42 @@
+ 	blk_queue_disable_discard(sdkp->disk->queue);
+ }
+ 
++#ifdef CONFIG_NOVA_UFS_FAST_DISCARD
++/* Rodin fastdiscard adaptation. Arm before queue setup, never at runtime. */
++static unsigned int ufs_unmap_max_descriptors;
++module_param(ufs_unmap_max_descriptors, uint, 0444);
++MODULE_PARM_DESC(ufs_unmap_max_descriptors,
++		 "Experimental UFS UNMAP descriptor cap (0 disables)");
++
++#define SD_UNMAP_HEADER_SIZE 8U
++#define SD_UNMAP_DESC_SIZE 16U
++
++static unsigned int sd_ufs_unmap_limit(struct scsi_disk *sdkp)
++{
++	struct scsi_device *sdev = sdkp->device;
++	const struct scsi_vpd *vpd;
++	unsigned int dev_limit = 0;
++	unsigned int payload_limit =
++		(min_t(unsigned int, PAGE_SIZE, U16_MAX) -
++		 SD_UNMAP_HEADER_SIZE) / SD_UNMAP_DESC_SIZE;
++
++	if (ufs_unmap_max_descriptors < 2 || sdev->type != TYPE_DISK ||
++	    !sdev->host->hostt->name ||
++	    strncmp(sdev->host->hostt->name, "ufshcd", 6) ||
++	    !sdkp->lbpme || !sdkp->lbpu || !sdkp->max_unmap_blocks)
++		return 1;
++
++	rcu_read_lock();
++	vpd = rcu_dereference(sdev->vpd_pgb0);
++	if (vpd && vpd->len >= 64 && get_unaligned_be32(&vpd->data[20]))
++		dev_limit = get_unaligned_be32(&vpd->data[24]);
++	rcu_read_unlock();
++
++	return max(1U, min3(dev_limit, ufs_unmap_max_descriptors,
++			    payload_limit));
++}
++#endif
++
+ static void sd_config_discard(struct scsi_disk *sdkp, struct queue_limits *lim,
+ 		unsigned int mode)
+ {
+@@ -852,6 +888,10 @@
+ 	lim->discard_granularity = max(sdkp->physical_block_size,
+ 			sdkp->unmap_granularity * logical_block_size);
+ 	sdkp->provisioning_mode = mode;
++#ifdef CONFIG_NOVA_UFS_FAST_DISCARD
++	lim->max_discard_segments = mode == SD_LBP_UNMAP ?
++		sd_ufs_unmap_limit(sdkp) : 1;
++#endif
+ 
+ 	switch (mode) {
+ 
+@@ -905,6 +945,64 @@
+ 	return bvec_virt(&rq->special_vec);
+ }
+ 
++#ifdef CONFIG_NOVA_UFS_FAST_DISCARD
++static blk_status_t sd_setup_multi_unmap_cmnd(struct scsi_cmnd *cmd,
++					    struct scsi_disk *sdkp)
++{
++	struct request *rq = scsi_cmd_to_rq(cmd);
++	struct scsi_device *sdp = cmd->device;
++	const unsigned int alignment = (sdp->sector_size >> SECTOR_SHIFT) - 1;
++	const unsigned int limit = sd_ufs_unmap_limit(sdkp);
++	unsigned int segments = 0, data_len, offset;
++	u64 total_blocks = 0;
++	struct bio *bio;
++	char *buf;
++
++	for (bio = rq->bio; bio; bio = bio->bi_next) {
++		sector_t start = bio->bi_iter.bi_sector;
++		unsigned int sectors = bio_sectors(bio);
++		u32 blocks;
++
++		if (++segments > limit || !sectors ||
++		    ((start | sectors) & alignment))
++			return BLK_STS_IOERR;
++		blocks = sectors_to_logical(sdp, sectors);
++		total_blocks += blocks;
++		if (total_blocks > sdkp->max_unmap_blocks)
++			return BLK_STS_IOERR;
++	}
++	if (segments != blk_rq_nr_discard_segments(rq) ||
++	    total_blocks != sectors_to_logical(sdp, blk_rq_sectors(rq)))
++		return BLK_STS_IOERR;
++
++	data_len = SD_UNMAP_HEADER_SIZE + segments * SD_UNMAP_DESC_SIZE;
++	buf = sd_set_special_bvec(rq, data_len);
++	if (!buf)
++		return BLK_STS_RESOURCE;
++
++	cmd->cmd_len = 10;
++	cmd->cmnd[0] = UNMAP;
++	put_unaligned_be16(data_len, &cmd->cmnd[7]);
++	put_unaligned_be16(data_len - 2, &buf[0]);
++	put_unaligned_be16(data_len - SD_UNMAP_HEADER_SIZE, &buf[2]);
++
++	offset = SD_UNMAP_HEADER_SIZE;
++	for (bio = rq->bio; bio; bio = bio->bi_next) {
++		put_unaligned_be64(sectors_to_logical(sdp, bio->bi_iter.bi_sector),
++				   &buf[offset]);
++		put_unaligned_be32(sectors_to_logical(sdp, bio_sectors(bio)),
++				   &buf[offset + 8]);
++		offset += SD_UNMAP_DESC_SIZE;
++	}
++
++	cmd->allowed = sdkp->max_retries;
++	cmd->transfersize = data_len;
++	rq->timeout = SD_TIMEOUT;
++
++	return scsi_alloc_sgtables(cmd);
++}
++#endif
++
+ static blk_status_t sd_setup_unmap_cmnd(struct scsi_cmnd *cmd)
+ {
+ 	struct scsi_device *sdp = cmd->device;
+@@ -914,6 +1012,14 @@
+ 	u32 nr_blocks = sectors_to_logical(sdp, blk_rq_sectors(rq));
+ 	unsigned int data_len = 24;
+ 	char *buf;
++
++	if (blk_rq_nr_discard_segments(rq) > 1) {
++#ifdef CONFIG_NOVA_UFS_FAST_DISCARD
++		return sd_setup_multi_unmap_cmnd(cmd, sdkp);
++#else
++		return BLK_STS_IOERR;
++#endif
++	}
+ 
+ 	buf = sd_set_special_bvec(rq, data_len);
+ 	if (!buf)
+diff --git a/block/blk-merge.c b/block/blk-merge.c
+--- a/block/blk-merge.c
++++ b/block/blk-merge.c
+@@ -674,15 +674,16 @@
+ static bool req_attempt_discard_merge(struct request_queue *q, struct request *req,
+ 		struct request *next)
+ {
+-	unsigned short segments = blk_rq_nr_discard_segments(req);
+-
+-	if (segments >= queue_max_discard_segments(q))
++	unsigned int segments = blk_rq_nr_discard_segments(req) +
++		blk_rq_nr_discard_segments(next);
++
++	if (segments > queue_max_discard_segments(q))
+ 		goto no_merge;
+-	if (blk_rq_sectors(req) + bio_sectors(next->bio) >
++	if ((u64)blk_rq_sectors(req) + blk_rq_sectors(next) >
+ 	    blk_rq_get_max_sectors(req, blk_rq_pos(req)))
+ 		goto no_merge;
+ 
+-	req->nr_phys_segments = segments + blk_rq_nr_discard_segments(next);
++	req->nr_phys_segments = segments;
+ 	return true;
+ no_merge:
+ 	req_set_nomerge(q, req);

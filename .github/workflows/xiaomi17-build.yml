@@ -5,7 +5,7 @@ permissions:
 on:
   workflow_dispatch:
   push:
-    branches: [xiaomi17-nova-stock-fusion]
+    branches: [xiaomi17-nova-storage-port]
 
 jobs:
   resolve-version:
@@ -182,6 +182,7 @@ jobs:
       xiaomi17_pinned_manifest: true
       xiaomi17_sfi: true
       xiaomi17_fq_codel: true
+      xiaomi17_fast_discard: true
       use_zram: ${{ false }}
       use_bbg: ${{ false }}
       use_net_enhance: ${{ true }}

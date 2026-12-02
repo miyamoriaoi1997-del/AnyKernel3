@@ -81,6 +81,10 @@ on:
         description: 'Compile the experimental Xiaomi-style SFI queue controls'
         type: boolean
         default: false
+      xiaomi17_fast_discard:
+        description: Compile opt-in UFS multi-descriptor UNMAP on pinned Nova
+        type: boolean
+        default: false
       xiaomi17_fq_codel:
         description: Set FQ-CoDel as the default egress qdisc on pinned Nova
         type: boolean
@@ -447,6 +451,15 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/build-logs"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-sfi-patch.sha256"
 
+      - name: Apply UFS fast discard experiment
+        if: inputs.xiaomi17_fast_discard
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          test '${{ inputs.xiaomi17_pinned_manifest }}:${{ inputs.standby_workqueue }}:${{ inputs.standby_ab_group }}:${{ inputs.android_version }}:${{ inputs.kernel_version }}' = 'true:true:B-on:android16:6.12'
+          patch="$GITHUB_WORKSPACE/data/xiaomi17/ufs-fast-discard.patch"
+          git apply --check --whitespace=error "$patch"
+          git apply --whitespace=error "$patch"
+
       - name: 提取实际子版本号
         run: |
           ACTUAL_SUBLEVEL="${{ inputs.sub_level }}"
@@ -786,6 +799,9 @@ jobs:
           fi
           if [ "${{ inputs.xiaomi17_fq_codel }}" = true ]; then
             AK3_NAME="${AK3_NAME}-FQ-CoDel"
+          fi
+          if [ "${{ inputs.xiaomi17_fast_discard }}" = true ]; then
+            AK3_NAME="${AK3_NAME}-UFS-UNMAP-experimental"
           fi
           echo "AK3_NAME=$AK3_NAME" >> $GITHUB_ENV
           echo "AnyKernel3 命名: $AK3_NAME"
@@ -1982,6 +1998,9 @@ jobs:
                   if [ "${{ inputs.xiaomi17_sfi }}" = "true" ]; then
                     bash common/scripts/config --file "$FRAG" --enable NOVA_XIAOMI_BLK_SFI
                   fi
+                  if [ "${{ inputs.xiaomi17_fast_discard }}" = true ]; then
+                    bash common/scripts/config --file "$FRAG" --enable NOVA_UFS_FAST_DISCARD
+                  fi
                   if [ "${{ inputs.xiaomi17_fq_codel }}" = true ]; then
                     bash common/scripts/config --file "$FRAG" --enable NET_SCH_FQ_CODEL --enable NET_SCH_DEFAULT --enable DEFAULT_FQ_CODEL --set-str DEFAULT_NET_SCH fq_codel
                   fi
@@ -2029,6 +2048,10 @@ jobs:
                   if [ "${{ inputs.xiaomi17_sfi }}" = "true" ]; then
                     grep -Fx 'CONFIG_NOVA_XIAOMI_BLK_SFI=y' "$LOG_DIR/standby-effective.config" || exit 1
                     LC_ALL=C grep -aFq 'sfi_tag_limit_threshold' "$IMAGE" || exit 1
+                  fi
+                  if [ "${{ inputs.xiaomi17_fast_discard }}" = true ]; then
+                    grep -Fx 'CONFIG_NOVA_UFS_FAST_DISCARD=y' "$LOG_DIR/standby-effective.config" || exit 1
+                    LC_ALL=C grep -aFq 'ufs_unmap_max_descriptors' "$IMAGE" || exit 1
                   fi
                   if [ "${{ inputs.xiaomi17_fq_codel }}" = true ]; then
                     grep -Fx 'CONFIG_DEFAULT_NET_SCH="fq_codel"' "$LOG_DIR/standby-effective.config" || exit 1
