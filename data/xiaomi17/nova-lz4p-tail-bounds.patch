@@ -1,0 +1,24 @@
+--- a/crypto/lz4p/lz4p_decompress.c
++++ b/crypto/lz4p/lz4p_decompress.c
+@@ -218,6 +218,8 @@
+ 			length = token & ML_MASK; /* match length */
+ 			offset = LZ4H_readLE16(ip);
+ 			ip += 2;
++			if (unlikely(offset == 0 || offset > (size_t)(op - dst)))
++				goto _output_error;
+ 			match = op - offset;
+ 			//DBG_BUGON(match > op); /* check overflow */
+ 
+@@ -304,8 +306,12 @@
+ 		}
+ 
+ 		/* get offset */
++		if (unlikely(iend - ip < 2))
++			goto _output_error;
+ 		offset = LZ4H_readLE16(ip);
+ 		ip += 2;
++		if (unlikely(offset == 0 || offset > (size_t)(op - dst)))
++			goto _output_error;
+ 		match = op - offset;
+ 
+ 		/* get matchlength */

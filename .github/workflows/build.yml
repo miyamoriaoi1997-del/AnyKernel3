@@ -486,6 +486,11 @@ jobs:
           git apply --whitespace=error "$patch"
           mkdir -p "$GITHUB_WORKSPACE/build-logs"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-lz4p-crypto-patch.sha256"
+          patch="$GITHUB_WORKSPACE/data/xiaomi17/nova-lz4p-tail-bounds.patch"
+          echo "8cd96e6f40e9e4384614df6e613c27072a21c70ed3714c5e64ddb7b275144b1f  $patch" | sha256sum -c -
+          git apply --check --whitespace=error "$patch"
+          git apply --whitespace=error "$patch"
+          sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-lz4p-tail-bounds-patch.sha256"
 
       - name: Select LZ4P for the target Xiaomi 17 ZRAM module
         if: inputs.xiaomi17_lz4p_default
@@ -2348,6 +2353,7 @@ jobs:
             build-logs/xiaomi17-sfi-patch.sha256
             build-logs/xiaomi17-ufs-patch.sha256
             build-logs/xiaomi17-lz4p-crypto-patch.sha256
+            build-logs/xiaomi17-lz4p-tail-bounds-patch.sha256
             build-logs/xiaomi17-lz4p-default-patch.sha256
             build-logs/xiaomi17-vip-patch.sha256
 
