@@ -27,7 +27,7 @@ python3 "$recipe/verify_manifest.py" "$manifest" "$out/resolved.xml"
 test "$(git -C common rev-parse HEAD)" = "$ack"
 grep -Fx 'SUBLEVEL = 92' common/Makefile
 grep -Fx 'KMI_GENERATION=6' common/build.config.constants
-for p in sfi-tag-limit sfi4-userdata ufs-fast-discard nova-lz4p-crypto nova-lz4p-tail-bounds nova-lz4p-default task-slot3; do
+for p in sfi-tag-limit sfi4-userdata ufs-fast-discard nova-lz4p-crypto nova-lz4p-tail-bounds nova-lz4p-default task-slot3 tegra-mc-compat; do
   git -C common apply --check --whitespace=error "$data/$p.patch"
   git -C common apply --whitespace=error "$data/$p.patch"
   (cd "$data" && sha256sum "$p.patch") >> "$out/patches.sha256"
