@@ -459,6 +459,8 @@ jobs:
           patch="$GITHUB_WORKSPACE/data/xiaomi17/ufs-fast-discard.patch"
           git apply --check --whitespace=error "$patch"
           git apply --whitespace=error "$patch"
+          mkdir -p "$GITHUB_WORKSPACE/build-logs"
+          sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-ufs-patch.sha256"
 
       - name: 提取实际子版本号
         run: |
@@ -2262,6 +2264,7 @@ jobs:
             build-logs/standby-sources.txt
             build-logs/standby-effective.config
             build-logs/xiaomi17-sfi-patch.sha256
+            build-logs/xiaomi17-ufs-patch.sha256
 
       - name: Upload GKI export CRC evidence
         if: inputs.standby_ab_group == 'B-on'

@@ -25,10 +25,15 @@ diff --git a/drivers/scsi/Kconfig b/drivers/scsi/Kconfig
 diff --git a/drivers/scsi/sd.c b/drivers/scsi/sd.c
 --- a/drivers/scsi/sd.c
 +++ b/drivers/scsi/sd.c
-@@ -842,6 +842,42 @@
+@@ -838,9 +838,45 @@
+ 
+ static void sd_disable_discard(struct scsi_disk *sdkp)
+ {
+-	sdkp->provisioning_mode = SD_LBP_DISABLE;
++	WRITE_ONCE(sdkp->provisioning_mode, SD_LBP_DISABLE);
  	blk_queue_disable_discard(sdkp->disk->queue);
  }
- 
++
 +#ifdef CONFIG_NOVA_UFS_FAST_DISCARD
 +/* Rodin fastdiscard adaptation. Arm before queue setup, never at runtime. */
 +static unsigned int ufs_unmap_max_descriptors;
@@ -64,14 +69,15 @@ diff --git a/drivers/scsi/sd.c b/drivers/scsi/sd.c
 +			    payload_limit));
 +}
 +#endif
-+
+ 
  static void sd_config_discard(struct scsi_disk *sdkp, struct queue_limits *lim,
  		unsigned int mode)
- {
-@@ -852,6 +888,10 @@
+@@ -851,7 +887,11 @@
+ 	lim->discard_alignment = sdkp->unmap_alignment * logical_block_size;
  	lim->discard_granularity = max(sdkp->physical_block_size,
  			sdkp->unmap_granularity * logical_block_size);
- 	sdkp->provisioning_mode = mode;
+-	sdkp->provisioning_mode = mode;
++	WRITE_ONCE(sdkp->provisioning_mode, mode);
 +#ifdef CONFIG_NOVA_UFS_FAST_DISCARD
 +	lim->max_discard_segments = mode == SD_LBP_UNMAP ?
 +		sd_ufs_unmap_limit(sdkp) : 1;
@@ -159,6 +165,83 @@ diff --git a/drivers/scsi/sd.c b/drivers/scsi/sd.c
  
  	buf = sd_set_special_bvec(rq, data_len);
  	if (!buf)
+@@ -1436,8 +1542,14 @@
+ 	struct request *rq = scsi_cmd_to_rq(cmd);
+ 
+ 	switch (req_op(rq)) {
+-	case REQ_OP_DISCARD:
+-		switch (scsi_disk(rq->q->disk)->provisioning_mode) {
++	case REQ_OP_DISCARD: {
++		unsigned int mode = READ_ONCE(scsi_disk(rq->q->disk)->provisioning_mode);
++
++		/* A request can outlive the limits under which it was merged. */
++		if (blk_rq_nr_discard_segments(rq) > 1 && mode != SD_LBP_UNMAP)
++			return BLK_STS_IOERR;
++
++		switch (mode) {
+ 		case SD_LBP_UNMAP:
+ 			return sd_setup_unmap_cmnd(cmd);
+ 		case SD_LBP_WS16:
+@@ -1449,6 +1561,7 @@
+ 		default:
+ 			return BLK_STS_TARGET;
+ 		}
++	}
+ 	case REQ_OP_WRITE_ZEROES:
+ 		return sd_setup_write_zeroes_cmnd(cmd);
+ 	case REQ_OP_FLUSH:
+@@ -2231,6 +2344,10 @@
+ 	struct scsi_device *sdev = scmd->device;
+ 	unsigned int transferred, good_bytes;
+ 	u64 start_lba, end_lba, bad_lba;
++
++	/* UNMAP does not report a contiguous prefix of logical data. */
++	if (req_op(req) == REQ_OP_DISCARD && scmd->cmnd[0] == UNMAP)
++		return 0;
+ 
+ 	/*
+ 	 * Some commands have a payload smaller than the device logical
+@@ -2338,7 +2455,13 @@
+ 		good_bytes = sd_completed_bytes(SCpnt);
+ 		break;
+ 	case RECOVERED_ERROR:
+-		good_bytes = scsi_bufflen(SCpnt);
++		if (req_op(req) == REQ_OP_DISCARD && SCpnt->cmnd[0] == UNMAP) {
++			/* The payload is a descriptor list, not the logical byte count. */
++			good_bytes = blk_rq_bytes(req);
++			scsi_set_resid(SCpnt, 0);
++		} else {
++			good_bytes = scsi_bufflen(SCpnt);
++		}
+ 		break;
+ 	case NO_SENSE:
+ 		/* This indicates a false check condition, so ignore it.  An
+diff --git a/drivers/scsi/scsi_lib.c b/drivers/scsi/scsi_lib.c
+--- a/drivers/scsi/scsi_lib.c
++++ b/drivers/scsi/scsi_lib.c
+@@ -949,8 +949,20 @@
+ 				scsi_print_command(cmd);
+ 			}
+ 		}
+-		if (!scsi_end_request(req, blk_stat, scsi_rq_err_bytes(req)))
+-			return;
++		{
++			unsigned int failed_bytes;
++
++#ifdef CONFIG_NOVA_UFS_FAST_DISCARD
++			/* Multi-range UNMAP has no per-descriptor completion mask. */
++			if (req_op(req) == REQ_OP_DISCARD && cmd->cmnd[0] == UNMAP &&
++			    blk_rq_nr_discard_segments(req) > 1)
++				failed_bytes = blk_rq_bytes(req);
++			else
++#endif
++				failed_bytes = scsi_rq_err_bytes(req);
++			if (!scsi_end_request(req, blk_stat, failed_bytes))
++				return;
++		}
+ 		fallthrough;
+ 	case ACTION_REPREP:
+ 		scsi_mq_requeue_cmd(cmd, 0);
 diff --git a/block/blk-merge.c b/block/blk-merge.c
 --- a/block/blk-merge.c
 +++ b/block/blk-merge.c
