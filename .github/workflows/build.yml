@@ -85,6 +85,10 @@ on:
         description: Compile opt-in UFS multi-descriptor UNMAP on pinned Nova
         type: boolean
         default: false
+      xiaomi17_lz4p_lab:
+        description: Build a standalone experimental ZRAM module for inspection
+        type: boolean
+        default: false
       xiaomi17_fq_codel:
         description: Set FQ-CoDel as the default egress qdisc on pinned Nova
         type: boolean
@@ -461,6 +465,17 @@ jobs:
           git apply --whitespace=error "$patch"
           mkdir -p "$GITHUB_WORKSPACE/build-logs"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-ufs-patch.sha256"
+
+      - name: Apply standalone LZ4P ZRAM experiment
+        if: inputs.xiaomi17_lz4p_lab
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          test '${{ inputs.xiaomi17_pinned_manifest }}:${{ inputs.standby_workqueue }}:${{ inputs.standby_ab_group }}:${{ inputs.android_version }}:${{ inputs.kernel_version }}' = 'true:true:B-on:android16:6.12'
+          patch="$GITHUB_WORKSPACE/data/xiaomi17/nova-lz4p-zram-module.patch"
+          git apply --check --whitespace=error "$patch"
+          git apply --whitespace=error "$patch"
+          mkdir -p "$GITHUB_WORKSPACE/build-logs"
+          sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-lz4p-patch.sha256"
 
       - name: 提取实际子版本号
         run: |
@@ -2003,6 +2018,9 @@ jobs:
                   if [ "${{ inputs.xiaomi17_fast_discard }}" = true ]; then
                     bash common/scripts/config --file "$FRAG" --enable NOVA_UFS_FAST_DISCARD
                   fi
+                  if [ "${{ inputs.xiaomi17_lz4p_lab }}" = true ]; then
+                    bash common/scripts/config --file "$FRAG" --enable ZRAM_BACKEND_LZ4P || exit 1
+                  fi
                   if [ "${{ inputs.xiaomi17_fq_codel }}" = true ]; then
                     bash common/scripts/config --file "$FRAG" --enable NET_SCH_FQ_CODEL --enable NET_SCH_DEFAULT --enable DEFAULT_FQ_CODEL --set-str DEFAULT_NET_SCH fq_codel
                   fi
@@ -2023,7 +2041,11 @@ jobs:
                 if [ "$(printf '%s\n' "6.12" "$KVER_NUM" | sort -V | head -1)" = "6.12" ]; then
                   LTO_FLAG="--lto=none"
                 fi
-                tools/bazel build --disk_cache=/home/runner/.cache/bazel --config=fast $LTO_FLAG $FRAG_FLAG //common:kernel_aarch64_dist || exit 1
+                MODULE_TARGET=()
+                if [ "${{ inputs.xiaomi17_lz4p_lab }}" = true ]; then
+                  MODULE_TARGET=(//common:kernel_aarch64_unstripped_modules_archive)
+                fi
+                tools/bazel build --disk_cache=/home/runner/.cache/bazel --config=fast $LTO_FLAG $FRAG_FLAG //common:kernel_aarch64_dist "${MODULE_TARGET[@]}" || exit 1
                 strings ./bazel-bin/common/kernel_aarch64/Image | grep 'Linux version'
                 if [ "$AB_GROUP" = B-on ]; then
                   SYMVERS=bazel-bin/common/kernel_aarch64/vmlinux.symvers
@@ -2058,6 +2080,18 @@ jobs:
                   if [ "${{ inputs.xiaomi17_fq_codel }}" = true ]; then
                     grep -Fx 'CONFIG_DEFAULT_NET_SCH="fq_codel"' "$LOG_DIR/standby-effective.config" || exit 1
                     grep -Fx 'CONFIG_NET_SCH_FQ_CODEL=y' "$LOG_DIR/standby-effective.config" || exit 1
+                  fi
+                  if [ "${{ inputs.xiaomi17_lz4p_lab }}" = true ]; then
+                    grep -Fx 'CONFIG_ZRAM=m' "$LOG_DIR/standby-effective.config" || exit 1
+                    grep -Fx 'CONFIG_ZRAM_BACKEND_LZ4P=y' "$LOG_DIR/standby-effective.config" || exit 1
+                    grep -Fx 'CONFIG_ZRAM_DEF_COMP="lzo-rle"' "$LOG_DIR/standby-effective.config" || exit 1
+                    ARCHIVE=bazel-bin/common/kernel_aarch64_unstripped_modules_archive/unstripped_modules.tar.gz
+                    tar -tzf "$ARCHIVE" > "$LOG_DIR/lz4p-archive-index.txt" || exit 1
+                    ENTRY=$(grep -E '(^|/)zram[.]ko$' "$LOG_DIR/lz4p-archive-index.txt") || exit 1
+                    [[ "$ENTRY" != *$'\n'* ]] || exit 1
+                    tar -xOzf "$ARCHIVE" -- "$ENTRY" > "$LOG_DIR/zram.ko" || exit 1
+                    LC_ALL=C grep -aFq 'lz4p' "$LOG_DIR/zram.ko" || exit 1
+                    (cd "$LOG_DIR" && sha256sum zram.ko vmlinux.symvers standby-effective.config abi-image.sha256 > lz4p-evidence.sha256) || exit 1
                   fi
                 elif [ "$AB_GROUP" = A-off ]; then
                   common/scripts/extract-ikconfig "$IMAGE" > "$LOG_DIR/standby-effective.config"
@@ -2226,7 +2260,7 @@ jobs:
           fi
 
       - name: 上传 AnyKernel3 刷入包
-        if: inputs.artifact_upload_mode != '上传全部'
+        if: ${{ !inputs.xiaomi17_lz4p_lab && inputs.artifact_upload_mode != '上传全部' }}
         uses: actions/upload-artifact@v6
         with:
           name: ${{ env.AK3_NAME }}-AnyKernel3
@@ -2235,7 +2269,7 @@ jobs:
           compression-level: 9
 
       - name: 上传全部构建产物
-        if: inputs.artifact_upload_mode == '上传全部'
+        if: ${{ !inputs.xiaomi17_lz4p_lab && inputs.artifact_upload_mode == '上传全部' }}
         uses: actions/upload-artifact@v6
         with:
           name: ${{ env.AK3_NAME }}${{ inputs.standby_ab_group && format('-{0}', inputs.standby_ab_group) || '' }}-AnyKernel3
@@ -2273,5 +2307,19 @@ jobs:
           name: Nova-GKI-export-CRCs
           if-no-files-found: error
           path: |
+            build-logs/vmlinux.symvers
+            build-logs/abi-image.sha256
+
+      - name: Upload ZRAM LZ4P module for inspection
+        if: inputs.xiaomi17_lz4p_lab
+        uses: actions/upload-artifact@v6
+        with:
+          name: Nova-LZ4P-ZRAM-EXPERIMENT-NOT-FLASHABLE
+          if-no-files-found: error
+          path: |
+            build-logs/zram.ko
+            build-logs/lz4p-evidence.sha256
+            build-logs/xiaomi17-lz4p-patch.sha256
+            build-logs/standby-effective.config
             build-logs/vmlinux.symvers
             build-logs/abi-image.sha256

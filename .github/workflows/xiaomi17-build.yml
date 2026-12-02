@@ -5,7 +5,7 @@ permissions:
 on:
   workflow_dispatch:
   push:
-    branches: [xiaomi17-nova-storage-port]
+    branches: [xiaomi17-nova-lz4p]
 
 jobs:
   resolve-version:
@@ -156,7 +156,7 @@ jobs:
           PY
 
   build-custom-kernel:
-    name: Nova SFI candidate
+    name: Nova LZ4P module experiment
     needs: [resolve-version, get-ksu-manager]
     # 管理器拉取失败时不阻塞内核构建（ksuCommit 为空则内核跟随 main HEAD）
     if: ${{ !cancelled() && needs.resolve-version.result == 'success' }}
@@ -183,6 +183,7 @@ jobs:
       xiaomi17_sfi: true
       xiaomi17_fq_codel: true
       xiaomi17_fast_discard: true
+      xiaomi17_lz4p_lab: true
       use_zram: ${{ false }}
       use_bbg: ${{ false }}
       use_net_enhance: ${{ true }}
