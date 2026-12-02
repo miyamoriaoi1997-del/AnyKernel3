@@ -71,7 +71,7 @@ index 0000000..6b7ce83
 +
 +static int lz4p_zram_setup_params(struct zcomp_params *params)
 +{
-+	if (params->level == ZCOMP_PARAM_NOT_SET)
++	if (params->level == ZCOMP_PARAM_NO_LEVEL)
 +		params->level = LZ4_ACCELERATION_DEFAULT;
 +
 +	return 0;
