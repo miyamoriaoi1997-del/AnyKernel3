@@ -6,7 +6,7 @@ do.modules=0
 do.systemless=0
 do.cleanup=1
 do.cleanuponabort=1
-supported.versions=16
+supported.versions=16-17
 '; }
 
 BLOCK=boot
