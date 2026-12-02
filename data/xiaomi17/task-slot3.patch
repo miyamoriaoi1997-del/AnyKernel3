@@ -1,0 +1,54 @@
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -1641,10 +1641,8 @@
+ #else
+ 	ANDROID_KABI_RESERVE(2);
+ #endif
+-	ANDROID_KABI_USE(3, struct {
+-		/* Save user-dumpable when mm goes away */
+-		unsigned	user_dumpable:1;
+-		});
++	/* Bit 0 saves user dumpability at exit_mm(), serialized by task_lock. */
++	ANDROID_KABI_RESERVE(3);
+ 
+ 	ANDROID_KABI_RESERVE(4);
+ 	ANDROID_KABI_RESERVE(5);
+@@ -1682,6 +1680,16 @@
+ 	 * Do not put anything below here!
+ 	 */
+ };
++
++static inline bool task_saved_user_dumpable(const struct task_struct *task)
++{
++	return task->__kabi_reserved3 & 1ULL;
++}
++
++static inline void task_save_user_dumpable(struct task_struct *task, bool dumpable)
++{
++	task->__kabi_reserved3 = (task->__kabi_reserved3 & ~1ULL) | dumpable;
++}
+ 
+ #ifdef CONFIG_SCHED_PROXY_EXEC
+ DECLARE_STATIC_KEY_FALSE(__sched_proxy_exec);
+--- a/kernel/exit.c
++++ b/kernel/exit.c
+@@ -569,7 +569,7 @@
+ 	 */
+ 	smp_mb__after_spinlock();
+ 	local_irq_disable();
+-	current->user_dumpable = (get_dumpable(mm) == SUID_DUMP_USER);
++	task_save_user_dumpable(current, get_dumpable(mm) == SUID_DUMP_USER);
+ 	current->mm = NULL;
+ 	membarrier_update_current_mm(NULL);
+ 	enter_lazy_tlb(mm, current);
+--- a/kernel/ptrace.c
++++ b/kernel/ptrace.c
+@@ -281,7 +281,7 @@
+ 		return ptrace_has_cap(mm->user_ns, mode);
+ 	}
+ 
+-	if (task->user_dumpable)
++	if (task_saved_user_dumpable(task))
+ 		return true;
+ 	return ptrace_has_cap(&init_user_ns, mode);
+ }
