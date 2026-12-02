@@ -3,6 +3,7 @@ permissions:
   contents: write
   actions: write
 on:
+  workflow_dispatch:
   push:
     branches: [xiaomi17-nova-stock-fusion]
 
