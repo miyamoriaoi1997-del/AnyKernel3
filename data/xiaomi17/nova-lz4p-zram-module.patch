@@ -789,8 +789,8 @@ index 0000000..3a3ad8a
 +
 +#if defined(CONFIG_ARM64) && defined(CONFIG_KERNEL_MODE_NEON)
 +	if (acceleration == LZ4_ACCELERATION_DEFAULT &&
-+	    inputSize >= LZ4_GOFAST_SAFETY_MARGIN &&
-+	    maxOutputSize > LZ4_GOFAST_SAFETY_MARGIN &&
++	    inputSize == PAGE_SIZE &&
++	    maxOutputSize >= 2 * PAGE_SIZE &&
 +	    may_use_simd()) {
 +		size_t asm_encoded;
 +
