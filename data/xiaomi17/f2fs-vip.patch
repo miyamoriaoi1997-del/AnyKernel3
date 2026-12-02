@@ -244,13 +244,14 @@ index 1b8c8739b2c29ba970aa0fd302437b24880d70c1..02a2debe983c9efc46f60e52e13c83b4
  	ATTR_LIST(gc_max_sleep_time),
 diff --git a/fs/f2fs/vip.c b/fs/f2fs/vip.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..dd3d78ce3c783039df99a29b49a08495bc247694
+index 0000000000000000000000000000000000000000..1e8545f9562b5ddf63f822dd311f2d932c09eb9a
 --- /dev/null
 +++ b/fs/f2fs/vip.c
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,236 @@
 +// SPDX-License-Identifier: GPL-2.0
 +#include <linux/bio.h>
 +#include <linux/capability.h>
++#include <linux/f2fs_fs.h>
 +#include <linux/ioprio.h>
 +#include <linux/moduleparam.h>
 +#include <linux/mount.h>
