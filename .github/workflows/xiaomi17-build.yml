@@ -5,7 +5,7 @@ permissions:
 on:
   workflow_dispatch:
   push:
-    branches: [xiaomi17-nova-lz4p-unmap]
+    branches: [xiaomi17-nova-lz4p-sfi4]
 
 jobs:
   resolve-version:
@@ -156,7 +156,7 @@ jobs:
           PY
 
   build-custom-kernel:
-    name: Nova LZ4P default with opt-in UFS UNMAP
+    name: Nova SFI4 with LZ4P default and opt-in UFS UNMAP
     needs: [resolve-version, get-ksu-manager]
     # 管理器拉取失败时不阻塞内核构建（ksuCommit 为空则内核跟随 main HEAD）
     if: ${{ !cancelled() && needs.resolve-version.result == 'success' }}
@@ -180,6 +180,7 @@ jobs:
       standby_workqueue: true
       standby_ab_group: B-on
       xiaomi17_pinned_manifest: true
+      xiaomi17_sfi: true
       xiaomi17_fq_codel: true
       xiaomi17_lz4p_crypto: true
       xiaomi17_lz4p_default: true

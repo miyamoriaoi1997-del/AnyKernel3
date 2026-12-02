@@ -1,0 +1,273 @@
+Subject: [PATCH] block: default SFI on UFS GPT userdata and bound background delay
+
+diff --git a/block/Kconfig b/block/Kconfig
+index 138a467..12ddeac 100644
+--- a/block/Kconfig
++++ b/block/Kconfig
+@@ -28,11 +28,11 @@ if BLOCK
+ 
+ config NOVA_XIAOMI_BLK_SFI
+ 	bool "Xiaomi-style background block tag limit"
+-	depends on CPUSETS
++	depends on CPUSETS && SCSI=y && EFI_PARTITION
+ 	help
+ 	  Expose per-queue controls for limiting background cpuset tasks
+ 	  when the normal request tag bitmap is near capacity. The limit
+-	  starts disabled for each queue.
++	  starts enabled with a threshold of four on the UFS userdata queue.
+ 
+ config BLOCK_LEGACY_AUTOLOAD
+ 	bool "Legacy autoloading support"
+diff --git a/block/blk-mq-tag.c b/block/blk-mq-tag.c
+index 8b29dd2..2f420c6 100644
+--- a/block/blk-mq-tag.c
++++ b/block/blk-mq-tag.c
+@@ -119,30 +119,23 @@ static int __blk_mq_get_tag(struct blk_mq_alloc_data *data,
+ }
+ 
+ #ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
+-/*
+- * Xiaomi SFI tag limit: while it is on, tasks in a cpuset whose name starts
+- * with "background" get no tag from @bt once at most threshold of its
+- * bitmap tags are free. Blocking callers then retry after msleep(3) in
+- * __blk_mq_alloc_requests(). Unlike the stock kernel, an idle @bt always
+- * hands out a tag, so a threshold of nr_requests (which the node accepts)
+- * slows those tasks down to one request at a time instead of retrying
+- * forever.
+- */
+-static bool blk_sfi_tag_limited(struct blk_mq_alloc_data *data,
+-				struct sbitmap_queue *bt)
++/* Soft admission check on normal (scheduler or driver) allocation tags. */
++bool blk_sfi_tag_limited(struct blk_mq_alloc_data *data)
+ {
+ 	struct request_queue *q = data->q;
+ 	struct blk_sfi *sfi = blk_sfi(q);
++	struct sbitmap_queue *bt;
+ 	unsigned int used, depth;
+ 
+ 	if (data->flags & BLK_MQ_REQ_RESERVED ||
+ 	    !test_bit(BLK_SFI_TAG_LIMIT, &sfi->flags))
+ 		return false;
+ 
++	bt = &blk_mq_tags_from_data(data)->bitmap_tags;
+ 	used = sbitmap_weight(&bt->sb);
+ 	depth = READ_ONCE(bt->sb.depth);
+ 	if (!used || (depth > used &&
+-	             depth - used > READ_ONCE(sfi->threshold)))
++		     depth - used > READ_ONCE(sfi->threshold)))
+ 		return false;
+ 
+ 	return blk_sfi_background_task();
+@@ -192,11 +185,6 @@ unsigned int blk_mq_get_tag(struct blk_mq_alloc_data *data)
+ 		tag_offset = tags->nr_reserved_tags;
+ 	}
+ 
+-#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
+-	if (blk_sfi_tag_limited(data, bt))
+-		return BLK_MQ_NO_TAG;
+-#endif
+-
+ 	tag = __blk_mq_get_tag(data, bt);
+ 	if (tag != BLK_MQ_NO_TAG)
+ 		goto found_tag;
+diff --git a/block/blk-mq.c b/block/blk-mq.c
+index 4e72256..80ca3ba 100644
+--- a/block/blk-mq.c
++++ b/block/blk-mq.c
+@@ -536,6 +536,9 @@ static struct request *__blk_mq_alloc_requests(struct blk_mq_alloc_data *data)
+ 	u64 alloc_time_ns = 0;
+ 	struct request *rq;
+ 	unsigned int tag;
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++	bool sfi_deferred = false;
++#endif
+ 
+ 	/* alloc_time includes depth and tag waits */
+ 	if (blk_queue_rq_alloc_time(q))
+@@ -588,6 +591,18 @@ retry:
+ 		data->nr_tags = 1;
+ 	}
+ 
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++	/* Give foreground I/O one head start per blocking allocation. Always
++	 * reach the native allocator on retry even under sustained pressure.
++	 */
++	if (!sfi_deferred && blk_sfi_tag_limited(data)) {
++		if (data->flags & BLK_MQ_REQ_NOWAIT)
++			return NULL;
++		sfi_deferred = true;
++		msleep(3);
++		goto retry;
++	}
++#endif
+ 	/*
+ 	 * Waiting allocations only fail because of an inactive hctx.  In that
+ 	 * case just retry the hctx assignment and tag allocation as CPU hotplug
+diff --git a/block/blk-mq.h b/block/blk-mq.h
+index 8f7ce06..4973b1b 100644
+--- a/block/blk-mq.h
++++ b/block/blk-mq.h
+@@ -187,6 +187,9 @@ int blk_mq_init_bitmaps(struct sbitmap_queue *bitmap_tags,
+ 		struct sbitmap_queue *breserved_tags, unsigned int queue_depth,
+ 		unsigned int reserved, int node, int alloc_policy);
+ 
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++bool blk_sfi_tag_limited(struct blk_mq_alloc_data *data);
++#endif
+ unsigned int blk_mq_get_tag(struct blk_mq_alloc_data *data);
+ unsigned long blk_mq_get_tags(struct blk_mq_alloc_data *data, int nr_tags,
+ 		unsigned int *offset);
+diff --git a/block/blk-sfi.c b/block/blk-sfi.c
+index cf2d980..a9365b4 100644
+--- a/block/blk-sfi.c
++++ b/block/blk-sfi.c
+@@ -6,8 +6,36 @@
+ #include <linux/sched.h>
+ #include <linux/string.h>
+ 
++#include <scsi/scsi.h>
++#include <scsi/scsi_device.h>
++#include <scsi/scsi_host.h>
++
+ #include "blk.h"
+ 
++void blk_sfi_userdata_default(struct gendisk *disk)
++{
++	struct device *parent = disk_to_dev(disk)->parent;
++	struct request_queue *q = disk->queue;
++	struct blk_sfi *sfi = blk_sfi(q);
++	struct scsi_device *sdev;
++	unsigned long flags;
++
++	if (!parent || !scsi_is_sdev_device(parent))
++		return;
++	sdev = to_scsi_device(parent);
++	if (sdev->request_queue != q || sdev->type != TYPE_DISK ||
++	    !sdev->host->hostt->name || strcmp(sdev->host->hostt->name, "ufshcd"))
++		return;
++
++	spin_lock_irqsave(&q->queue_lock, flags);
++	if (!test_and_set_bit(BLK_SFI_CONFIGURED, &sfi->flags)) {
++		WRITE_ONCE(sfi->threshold, 4);
++		set_bit(BLK_SFI_TAG_LIMIT, &sfi->flags);
++		pr_info("Nova SFI4 userdata queue %s enabled\n", disk->disk_name);
++	}
++	spin_unlock_irqrestore(&q->queue_lock, flags);
++}
++
+ bool blk_sfi_background_task(void)
+ {
+ 	char name[16];
+diff --git a/block/blk-sysfs.c b/block/blk-sysfs.c
+index a27fd75..da28818 100644
+--- a/block/blk-sysfs.c
++++ b/block/blk-sysfs.c
+@@ -89,16 +89,21 @@ static ssize_t sfi_tag_limit_show(struct gendisk *disk, char *page)
+ static ssize_t sfi_tag_limit_store(struct gendisk *disk, const char *page,
+ 				   size_t count)
+ {
+-	struct blk_sfi *sfi = blk_sfi(disk->queue);
++	struct request_queue *q = disk->queue;
++	struct blk_sfi *sfi = blk_sfi(q);
++	unsigned long flags;
+ 	unsigned long value;
+ 	ssize_t ret = queue_var_store(&value, page, count);
+ 
+ 	if (ret < 0)
+ 		return ret;
++	spin_lock_irqsave(&q->queue_lock, flags);
++	set_bit(BLK_SFI_CONFIGURED, &sfi->flags);
+ 	if (value)
+ 		set_bit(BLK_SFI_TAG_LIMIT, &sfi->flags);
+ 	else
+ 		clear_bit(BLK_SFI_TAG_LIMIT, &sfi->flags);
++	spin_unlock_irqrestore(&q->queue_lock, flags);
+ 	return count;
+ }
+ 
+@@ -112,13 +117,16 @@ static ssize_t sfi_tag_limit_threshold_store(struct gendisk *disk,
+ 					    const char *page, size_t count)
+ {
+ 	struct request_queue *q = disk->queue;
+-	unsigned long value;
++	unsigned long flags, value;
+ 	ssize_t ret = queue_var_store(&value, page, count);
+ 
+ 	if (ret < 0)
+ 		return ret;
++	spin_lock_irqsave(&q->queue_lock, flags);
++	set_bit(BLK_SFI_CONFIGURED, &blk_sfi(q)->flags);
+ 	WRITE_ONCE(blk_sfi(q)->threshold,
+ 		   min_t(unsigned long, value, READ_ONCE(q->nr_requests)));
++	spin_unlock_irqrestore(&q->queue_lock, flags);
+ 	return count;
+ }
+ #endif
+diff --git a/block/blk.h b/block/blk.h
+index 65e93df..394627e 100644
+--- a/block/blk.h
++++ b/block/blk.h
+@@ -20,6 +20,7 @@ struct elevator_type;
+ 
+ #ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
+ #define BLK_SFI_TAG_LIMIT 0
++#define BLK_SFI_CONFIGURED 1
+ 
+ struct blk_sfi {
+ 	unsigned long flags;
+@@ -38,6 +39,7 @@ static inline struct blk_sfi *blk_sfi(struct request_queue *q)
+ }
+ 
+ bool blk_sfi_background_task(void);
++void blk_sfi_userdata_default(struct gendisk *disk);
+ #endif
+ 
+ extern struct dentry *blk_debugfs_root;
+diff --git a/block/partitions/check.h b/block/partitions/check.h
+index 8d70a88..c8f80a8 100644
+--- a/block/partitions/check.h
++++ b/block/partitions/check.h
+@@ -15,6 +15,9 @@ struct parsed_partitions {
+ 		sector_t size;
+ 		int flags;
+ 		bool has_info;
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++		bool gpt_userdata;
++#endif
+ 		struct partition_meta_info info;
+ 	} *parts;
+ 	int next;
+diff --git a/block/partitions/core.c b/block/partitions/core.c
+index aa54c1f..468f4c9 100644
+--- a/block/partitions/core.c
++++ b/block/partitions/core.c
+@@ -565,6 +565,10 @@ static bool blk_add_partition(struct gendisk *disk,
+ 		return true;
+ 	}
+ 
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++	if (state->parts[p].gpt_userdata)
++		blk_sfi_userdata_default(disk);
++#endif
+ 	if (IS_BUILTIN(CONFIG_BLK_DEV_MD) &&
+ 	    (state->parts[p].flags & ADDPART_FLAG_RAID))
+ 		md_autodetect_dev(part->bd_dev);
+diff --git a/block/partitions/efi.c b/block/partitions/efi.c
+index 7acba66..a375f27 100644
+--- a/block/partitions/efi.c
++++ b/block/partitions/efi.c
+@@ -749,6 +749,14 @@ int efi_partition(struct parsed_partitions *state)
+ 				ARRAY_SIZE(ptes[i].partition_name));
+ 		utf16_le_to_7bit(ptes[i].partition_name, label_max, info->volname);
+ 		state->parts[i + 1].has_info = true;
++#ifdef CONFIG_NOVA_XIAOMI_BLK_SFI
++		/* Compare the on-disk UTF-16LE name including the terminator.
++		 * volname is a lossy 7-bit rendering of that name.
++		 */
++		state->parts[i + 1].gpt_userdata =
++			!memcmp(ptes[i].partition_name, "u\0s\0e\0r\0d\0a\0t\0a\0\0",
++				sizeof("userdata") * sizeof(__le16));
++#endif
+ 	}
+ 	kfree(ptes);
+ 	kfree(gpt);
