@@ -1,0 +1,116 @@
+--- a/crypto/Makefile
++++ b/crypto/Makefile
+@@ -159,6 +159,7 @@
+ obj-$(CONFIG_CRYPTO_LZ4) += lz4.o
+ obj-$(CONFIG_NOVA_CRYPTO_LZ4P) += lz4p-nova.o
+ lz4p-nova-y := lz4p-crypto.o lz4p/lz4p_compress.o lz4p/lz4p_decompress.o
++lz4p-nova-y += lz4p-zram-default.o
+ lz4p-nova-$(CONFIG_KERNEL_MODE_NEON) += lz4p/lz4p_encode.o lz4p/lz4p_decode.o
+ obj-$(CONFIG_CRYPTO_LZ4HC) += lz4hc.o
+ obj-$(CONFIG_CRYPTO_XXHASH) += xxhash_generic.o
+--- a/crypto/lz4p-crypto.c
++++ b/crypto/lz4p-crypto.c
+@@ -78,9 +78,18 @@
+ 	} },
+ };
+ 
++int __init nova_zram_default_register(void);
++
+ static int __init lz4p_crypto_init(void)
+ {
+-	return crypto_register_alg(&lz4p_alg);
++	int ret = crypto_register_alg(&lz4p_alg);
++
++	if (ret)
++		return ret;
++	ret = nova_zram_default_register();
++	if (ret)
++		pr_warn("Nova LZ4P default registration failed: %d\n", ret);
++	return 0;
+ }
+ subsys_initcall(lz4p_crypto_init);
+ 
+--- /dev/null
++++ b/crypto/lz4p-zram-default.c
+@@ -0,0 +1,81 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <linux/blkdev.h>
++#include <linux/device.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/notifier.h>
++#include <linux/string.h>
++
++#ifdef CONFIG_STACKTRACE_BUILD_ID
++static const unsigned char pudding_zram_build_id[] = {
++	0x52, 0x66, 0xcb, 0xf4, 0x5a, 0xf6, 0x48, 0x2e, 0x4c, 0x41,
++	0xb4, 0x6f, 0xd5, 0x80, 0x1e, 0x54, 0xcb, 0x81, 0x83, 0x2c,
++};
++
++static struct device_attribute *zram_compressor_attr(struct device *dev,
++						     struct module *mod)
++{
++	const struct attribute_group **group;
++
++	for (group = dev->groups; group && *group; group++) {
++		struct attribute **attr = (*group)->attrs;
++
++		if ((*group)->name || !attr)
++			continue;
++		for (; *attr; attr++) {
++			struct device_attribute *comp;
++
++			if (strcmp((*attr)->name, "comp_algorithm"))
++				continue;
++			comp = container_of(*attr, struct device_attribute, attr);
++			if (within_module_mem_type((unsigned long)comp->store,
++						   mod, MOD_TEXT))
++				return comp;
++		}
++	}
++	return NULL;
++}
++
++static int nova_zram_module_live(struct notifier_block *notifier,
++				unsigned long event, void *data)
++{
++	struct module *mod = data;
++	struct device_attribute *comp;
++	struct device *dev;
++	const char algorithm[] = "lz4p";
++	ssize_t ret;
++
++	if (event != MODULE_STATE_LIVE || strcmp(mod->name, "zram") ||
++	    memcmp(mod->build_id, pudding_zram_build_id,
++		   sizeof(pudding_zram_build_id)))
++		return NOTIFY_DONE;
++
++	dev = class_find_device_by_name(&block_class, "zram0");
++	if (!dev)
++		return NOTIFY_DONE;
++	comp = zram_compressor_attr(dev, mod);
++	if (comp) {
++		/* The vendor callback serializes selection with disk setup. */
++		ret = comp->store(dev, comp, algorithm, sizeof(algorithm) - 1);
++		if (ret == sizeof(algorithm) - 1)
++			dev_info(dev, "Nova selected lz4p at ZRAM module init\n");
++		else
++			dev_warn(dev, "Nova LZ4P selection failed: %zd\n", ret);
++	}
++	put_device(dev);
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block nova_zram_module_notifier = {
++	.notifier_call = nova_zram_module_live,
++};
++#endif
++
++int __init nova_zram_default_register(void)
++{
++#ifdef CONFIG_STACKTRACE_BUILD_ID
++	return register_module_notifier(&nova_zram_module_notifier);
++#else
++	return -EOPNOTSUPP;
++#endif
++}
