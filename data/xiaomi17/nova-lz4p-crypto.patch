@@ -2560,9 +2560,10 @@
 +#endif
 --- /dev/null
 +++ b/crypto/lz4p-crypto.c
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,89 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* LZ4P synchronous compression for vendor ZRAM using crypto_comp. */
++#include <crypto/algapi.h>
 +#include <linux/crypto.h>
 +#include <linux/errno.h>
 +#include <linux/init.h>
