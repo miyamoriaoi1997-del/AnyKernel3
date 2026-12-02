@@ -180,6 +180,7 @@ jobs:
       standby_ab_group: B-on
       xiaomi17_pinned_manifest: true
       xiaomi17_sfi: true
+      xiaomi17_fq_codel: true
       use_zram: ${{ false }}
       use_bbg: ${{ false }}
       use_net_enhance: ${{ true }}

@@ -81,6 +81,10 @@ on:
         description: 'Compile the experimental Xiaomi-style SFI queue controls'
         type: boolean
         default: false
+      xiaomi17_fq_codel:
+        description: Set FQ-CoDel as the default egress qdisc on pinned Nova
+        type: boolean
+        default: false
       use_zram:
         required: true
         type: boolean
@@ -779,6 +783,9 @@ jobs:
           fi
           if [ "${{ inputs.xiaomi17_sfi }}" = "true" ]; then
             AK3_NAME="${AK3_NAME}-SFI-experimental"
+          fi
+          if [ "${{ inputs.xiaomi17_fq_codel }}" = true ]; then
+            AK3_NAME="${AK3_NAME}-FQ-CoDel"
           fi
           echo "AK3_NAME=$AK3_NAME" >> $GITHUB_ENV
           echo "AnyKernel3 命名: $AK3_NAME"
@@ -1975,6 +1982,9 @@ jobs:
                   if [ "${{ inputs.xiaomi17_sfi }}" = "true" ]; then
                     bash common/scripts/config --file "$FRAG" --enable NOVA_XIAOMI_BLK_SFI
                   fi
+                  if [ "${{ inputs.xiaomi17_fq_codel }}" = true ]; then
+                    bash common/scripts/config --file "$FRAG" --enable NET_SCH_FQ_CODEL --enable NET_SCH_DEFAULT --enable DEFAULT_FQ_CODEL --set-str DEFAULT_NET_SCH fq_codel
+                  fi
                 else
                   diff "$DEFCONFIG.orig" "$DEFCONFIG" | grep '^>' | sed 's/^> //; s/^[[:space:]]*//' > "$FRAG" || true
                 fi
@@ -2019,6 +2029,10 @@ jobs:
                   if [ "${{ inputs.xiaomi17_sfi }}" = "true" ]; then
                     grep -Fx 'CONFIG_NOVA_XIAOMI_BLK_SFI=y' "$LOG_DIR/standby-effective.config" || exit 1
                     LC_ALL=C grep -aFq 'sfi_tag_limit_threshold' "$IMAGE" || exit 1
+                  fi
+                  if [ "${{ inputs.xiaomi17_fq_codel }}" = true ]; then
+                    grep -Fx 'CONFIG_DEFAULT_NET_SCH="fq_codel"' "$LOG_DIR/standby-effective.config" || exit 1
+                    grep -Fx 'CONFIG_NET_SCH_FQ_CODEL=y' "$LOG_DIR/standby-effective.config" || exit 1
                   fi
                 elif [ "$AB_GROUP" = A-off ]; then
                   common/scripts/extract-ikconfig "$IMAGE" > "$LOG_DIR/standby-effective.config"
