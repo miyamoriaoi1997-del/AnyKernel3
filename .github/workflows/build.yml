@@ -89,6 +89,10 @@ on:
         description: Build LZ4P Crypto API support for Xiaomi vendor ZRAM
         type: boolean
         default: false
+      xiaomi17_vip:
+        description: Compile opt-in F2FS VIP File support on pinned Nova
+        type: boolean
+        default: false
       xiaomi17_fq_codel:
         description: Set FQ-CoDel as the default egress qdisc on pinned Nova
         type: boolean
@@ -478,6 +482,18 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/build-logs"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-lz4p-crypto-patch.sha256"
 
+      - name: Apply Xiaomi 17 opt-in F2FS VIP File port
+        if: inputs.xiaomi17_vip
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -e
+          test '${{ inputs.xiaomi17_pinned_manifest }}:${{ inputs.standby_workqueue }}:${{ inputs.standby_ab_group }}:${{ inputs.android_version }}:${{ inputs.kernel_version }}' = 'true:true:B-on:android16:6.12'
+          patch="$GITHUB_WORKSPACE/data/xiaomi17/f2fs-vip.patch"
+          git apply --check --whitespace=error "$patch"
+          git apply --whitespace=error "$patch"
+          mkdir -p "$GITHUB_WORKSPACE/build-logs"
+          sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-vip-patch.sha256"
+
       - name: 提取实际子版本号
         run: |
           ACTUAL_SUBLEVEL="${{ inputs.sub_level }}"
@@ -823,6 +839,9 @@ jobs:
           fi
           if [ "${{ inputs.xiaomi17_lz4p_crypto }}" = true ]; then
             AK3_NAME="${AK3_NAME}-LZ4P-vendor-experimental"
+          fi
+          if [ "${{ inputs.xiaomi17_vip }}" = true ]; then
+            AK3_NAME="${AK3_NAME}-VIP-experimental"
           fi
           echo "AK3_NAME=$AK3_NAME" >> $GITHUB_ENV
           echo "AnyKernel3 命名: $AK3_NAME"
@@ -2025,6 +2044,9 @@ jobs:
                   if [ "${{ inputs.xiaomi17_lz4p_crypto }}" = true ]; then
                     bash common/scripts/config --file "$FRAG" --enable NOVA_CRYPTO_LZ4P || exit 1
                   fi
+                  if [ "${{ inputs.xiaomi17_vip }}" = true ]; then
+                    bash common/scripts/config --file "$FRAG" --enable F2FS_VIP_FILE || exit 1
+                  fi
                   if [ "${{ inputs.xiaomi17_fq_codel }}" = true ]; then
                     bash common/scripts/config --file "$FRAG" --enable NET_SCH_FQ_CODEL --enable NET_SCH_DEFAULT --enable DEFAULT_FQ_CODEL --set-str DEFAULT_NET_SCH fq_codel
                   fi
@@ -2082,6 +2104,10 @@ jobs:
                     grep -Fx 'CONFIG_ZRAM=m' "$LOG_DIR/standby-effective.config" || exit 1
                     grep -Fx 'CONFIG_ZRAM_DEF_COMP="lzo-rle"' "$LOG_DIR/standby-effective.config" || exit 1
                     LC_ALL=C grep -aFq lz4p-nova "$IMAGE" || exit 1
+                  fi
+                  if [ "${{ inputs.xiaomi17_vip }}" = true ]; then
+                    grep -Fx 'CONFIG_F2FS_VIP_FILE=y' "$LOG_DIR/standby-effective.config" || exit 1
+                    LC_ALL=C grep -aFq 'f2fs-vip-exp' "$IMAGE" || exit 1
                   fi
                   if [ "${{ inputs.xiaomi17_fq_codel }}" = true ]; then
                     grep -Fx 'CONFIG_DEFAULT_NET_SCH="fq_codel"' "$LOG_DIR/standby-effective.config" || exit 1
@@ -2294,6 +2320,7 @@ jobs:
             build-logs/xiaomi17-sfi-patch.sha256
             build-logs/xiaomi17-ufs-patch.sha256
             build-logs/xiaomi17-lz4p-crypto-patch.sha256
+            build-logs/xiaomi17-vip-patch.sha256
 
       - name: Upload GKI export CRC evidence
         if: inputs.standby_ab_group == 'B-on'

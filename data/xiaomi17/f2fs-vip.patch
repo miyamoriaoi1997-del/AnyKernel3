@@ -1,0 +1,532 @@
+diff --git a/fs/f2fs/Kconfig b/fs/f2fs/Kconfig
+index 68a1e23e1557c74bbc7b47e7b8c99ea6bf603474..35d49c70597d8b670d3722163fa7149b5b4aedad 100644
+--- a/fs/f2fs/Kconfig
++++ b/fs/f2fs/Kconfig
+@@ -145,6 +145,16 @@ config F2FS_IOSTAT
+ 	  IO statistics tracepoint events. You have to turn on "iostat_enable"
+ 	  sysfs node to enable this feature.
+ 
++config F2FS_VIP_FILE
++	bool "Experimental F2FS VIP read priority"
++	depends on F2FS_FS
++	default n
++	help
++	  Allow an administrator to register live regular-file inodes for
++	  real-time priority on newly allocated buffered read BIOs. Runtime
++	  opt-in requires both f2fs.vip_file_opt_in=1 and the filesystem's
++	  vip_file_enable sysfs switch. Registrations are not persisted.
++
+ config F2FS_UNFAIR_RWSEM
+ 	bool "F2FS unfair rw_semaphore"
+ 	depends on F2FS_FS && BLK_CGROUP
+diff --git a/fs/f2fs/Makefile b/fs/f2fs/Makefile
+index 8a7322d229e4d28ba7991880c6893fe35d278a55..ea7aa52236fbbee1babd00001820aad5247d9e82 100644
+--- a/fs/f2fs/Makefile
++++ b/fs/f2fs/Makefile
+@@ -10,3 +10,4 @@ f2fs-$(CONFIG_F2FS_FS_POSIX_ACL) += acl.o
+ f2fs-$(CONFIG_FS_VERITY) += verity.o
+ f2fs-$(CONFIG_F2FS_FS_COMPRESSION) += compress.o
+ f2fs-$(CONFIG_F2FS_IOSTAT) += iostat.o
++f2fs-$(CONFIG_F2FS_VIP_FILE) += vip.o
+diff --git a/fs/f2fs/data.c b/fs/f2fs/data.c
+index d86ed80ddfb0ae743b11ee9ab0718a896ebac9f4..a5a9440ef8729661e73cbcbb92acab436e84ffde 100644
+--- a/fs/f2fs/data.c
++++ b/fs/f2fs/data.c
+@@ -23,6 +23,7 @@
+ #include <linux/iomap.h>
+ 
+ #include "f2fs.h"
++#include "vip.h"
+ #include "node.h"
+ #include "segment.h"
+ #include "iostat.h"
+@@ -1098,6 +1099,8 @@ static struct bio *f2fs_grab_read_bio(struct inode *inode, block_t blkaddr,
+ 	bio->bi_iter.bi_sector = sector;
+ 	f2fs_set_bio_crypt_ctx(bio, inode, first_idx, NULL, GFP_NOFS);
+ 	bio->bi_end_io = f2fs_read_end_io;
++	if (!for_write)
++		f2fs_vip_set_read_ioprio(inode, bio);
+ 
+ 	if (fscrypt_inode_uses_fs_layer_crypto(inode))
+ 		post_read_steps |= STEP_DECRYPT;
+diff --git a/fs/f2fs/dir.c b/fs/f2fs/dir.c
+index ee6b9d3dbf6682da592ed6b525791f3764cad2a3..2d3abbedcde841bcaacb4717dd6852242283f020 100644
+--- a/fs/f2fs/dir.c
++++ b/fs/f2fs/dir.c
+@@ -11,6 +11,7 @@
+ #include <linux/sched/signal.h>
+ #include <linux/unicode.h>
+ #include "f2fs.h"
++#include "vip.h"
+ #include "node.h"
+ #include "acl.h"
+ #include "xattr.h"
+@@ -859,6 +860,8 @@ void f2fs_drop_nlink(struct inode *dir, struct inode *inode)
+ 	inode_set_ctime_current(inode);
+ 
+ 	f2fs_i_links_write(inode, false);
++	if (!inode->i_nlink)
++		f2fs_vip_forget_inode(inode);
+ 	if (S_ISDIR(inode->i_mode)) {
+ 		f2fs_i_links_write(inode, false);
+ 		f2fs_i_size_write(inode, 0);
+diff --git a/fs/f2fs/file.c b/fs/f2fs/file.c
+index 410d91351638045235ed58bb93349ddfc22f2fbb..fa30d137d179046c49c663a267a4eac656aae448 100644
+--- a/fs/f2fs/file.c
++++ b/fs/f2fs/file.c
+@@ -26,6 +26,7 @@
+ #include <linux/iomap.h>
+ 
+ #include "f2fs.h"
++#include "vip.h"
+ #include "node.h"
+ #include "segment.h"
+ #include "xattr.h"
+@@ -4729,6 +4730,10 @@ static long __f2fs_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 		return f2fs_ioc_get_dev_alias_file(filp, arg);
+ 	case F2FS_IOC_IO_PRIO:
+ 		return f2fs_ioc_io_prio(filp, arg);
++#ifdef CONFIG_F2FS_VIP_FILE
++	case F2FS_IOC_SET_VIP_FILE:
++		return f2fs_vip_ioctl(filp, arg);
++#endif
+ 	default:
+ 		return -ENOTTY;
+ 	}
+@@ -5462,6 +5467,9 @@ long f2fs_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 	case F2FS_IOC_COMPRESS_FILE:
+ 	case F2FS_IOC_GET_DEV_ALIAS_FILE:
+ 	case F2FS_IOC_IO_PRIO:
++#ifdef CONFIG_F2FS_VIP_FILE
++	case F2FS_IOC_SET_VIP_FILE:
++#endif
+ 		break;
+ 	default:
+ 		return -ENOIOCTLCMD;
+diff --git a/fs/f2fs/inode.c b/fs/f2fs/inode.c
+index 8ac1a8b780dd0f672d6050b72678a4b6b046bfe8..86fd64e804f78adb23d518a6498b0b03988c1d65 100644
+--- a/fs/f2fs/inode.c
++++ b/fs/f2fs/inode.c
+@@ -13,6 +13,7 @@
+ #include <linux/zstd.h>
+ 
+ #include "f2fs.h"
++#include "vip.h"
+ #include "node.h"
+ #include "segment.h"
+ #include "xattr.h"
+@@ -861,6 +862,7 @@ void f2fs_evict_inode(struct inode *inode)
+ 	int err = 0;
+ 	bool freeze_protected = false;
+ 
++	f2fs_vip_forget_inode(inode);
+ 	f2fs_abort_atomic_write(inode, true);
+ 
+ 	if (fi->cow_inode && f2fs_is_cow_file(fi->cow_inode)) {
+diff --git a/fs/f2fs/namei.c b/fs/f2fs/namei.c
+index 88b0268eeab9acefe339dcbf91c417221477902e..1b87433f146b28b30bd92098287042007eb5060a 100644
+--- a/fs/f2fs/namei.c
++++ b/fs/f2fs/namei.c
+@@ -16,6 +16,7 @@
+ #include <linux/quotaops.h>
+ 
+ #include "f2fs.h"
++#include "vip.h"
+ #include "node.h"
+ #include "segment.h"
+ #include "xattr.h"
+@@ -1027,6 +1028,8 @@ static int f2fs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
+ 		if (old_is_dir)
+ 			f2fs_i_links_write(new_inode, false);
+ 		f2fs_i_links_write(new_inode, false);
++		if (!new_inode->i_nlink)
++			f2fs_vip_forget_inode(new_inode);
+ 		f2fs_up_write(&F2FS_I(new_inode)->i_sem);
+ 
+ 		if (!new_inode->i_nlink)
+diff --git a/fs/f2fs/super.c b/fs/f2fs/super.c
+index aecb6e33049b1cd0a5794b334e3dd9777f73e5b0..d1d83aced86ee7dcc9f0b07c05e6ab741e429eee 100644
+--- a/fs/f2fs/super.c
++++ b/fs/f2fs/super.c
+@@ -30,6 +30,7 @@
+ #include <linux/cleancache.h>
+ 
+ #include "f2fs.h"
++#include "vip.h"
+ #include "node.h"
+ #include "segment.h"
+ #include "xattr.h"
+@@ -2739,6 +2740,8 @@ static int f2fs_remount(struct super_block *sb, int *flags, char *data)
+ 	}
+ 
+ skip:
++	if (*flags & SB_RDONLY)
++		f2fs_vip_disable(sbi);
+ #ifdef CONFIG_QUOTA
+ 	/* Release old quota file names */
+ 	for (i = 0; i < MAXQUOTAS; i++)
+@@ -5167,6 +5170,7 @@ free_sb_buf:
+ free_sbi:
+ 	if (sbi->s_chksum_driver)
+ 		crypto_free_shash(sbi->s_chksum_driver);
++	f2fs_vip_destroy(sbi);
+ 	kfree(sbi);
+ 	sb->s_fs_info = NULL;
+ 
+@@ -5221,6 +5225,7 @@ static void kill_f2fs_super(struct super_block *sb)
+ 	/* Release block devices last, after fscrypt_destroy_keyring(). */
+ 	if (sbi) {
+ 		destroy_device_list(sbi);
++		f2fs_vip_destroy(sbi);
+ 		kfree(sbi);
+ 		sb->s_fs_info = NULL;
+ 	}
+diff --git a/fs/f2fs/sysfs.c b/fs/f2fs/sysfs.c
+index 1b8c8739b2c29ba970aa0fd302437b24880d70c1..02a2debe983c9efc46f60e52e13c83b469011690 100644
+--- a/fs/f2fs/sysfs.c
++++ b/fs/f2fs/sysfs.c
+@@ -13,8 +13,10 @@
+ #include <linux/unicode.h>
+ #include <linux/ioprio.h>
+ #include <linux/sysfs.h>
++#include <linux/capability.h>
+ 
+ #include "f2fs.h"
++#include "vip.h"
+ #include "segment.h"
+ #include "gc.h"
+ #include "iostat.h"
+@@ -1306,8 +1308,45 @@ F2FS_FEATURE_RO_ATTR(pin_file);
+ F2FS_FEATURE_RO_ATTR(linear_lookup);
+ #endif
+ 
++#ifdef CONFIG_F2FS_VIP_FILE
++static ssize_t vip_file_enable_show(struct f2fs_attr *a,
++				    struct f2fs_sb_info *sbi, char *buf)
++{
++	return sysfs_emit(buf, "%u\n", f2fs_vip_enabled(sbi));
++}
++
++static ssize_t vip_file_enable_store(struct f2fs_attr *a,
++				     struct f2fs_sb_info *sbi,
++				     const char *buf, size_t len)
++{
++	bool enable;
++	int ret;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++	ret = kstrtobool(buf, &enable);
++	if (ret)
++		return ret;
++	if (enable) {
++		ret = f2fs_vip_enable(sbi);
++		if (ret)
++			return ret;
++	} else {
++		f2fs_vip_disable(sbi);
++	}
++	return len;
++}
++
++static struct f2fs_attr f2fs_attr_vip_file_enable =
++	__ATTR(vip_file_enable, 0644, vip_file_enable_show,
++	       vip_file_enable_store);
++#endif
++
+ #define ATTR_LIST(name) (&f2fs_attr_##name.attr)
+ static struct attribute *f2fs_attrs[] = {
++#ifdef CONFIG_F2FS_VIP_FILE
++	ATTR_LIST(vip_file_enable),
++#endif
+ 	ATTR_LIST(gc_urgent_sleep_time),
+ 	ATTR_LIST(gc_min_sleep_time),
+ 	ATTR_LIST(gc_max_sleep_time),
+diff --git a/fs/f2fs/vip.c b/fs/f2fs/vip.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd3d78ce3c783039df99a29b49a08495bc247694
+--- /dev/null
++++ b/fs/f2fs/vip.c
+@@ -0,0 +1,235 @@
++// SPDX-License-Identifier: GPL-2.0
++#include <linux/bio.h>
++#include <linux/capability.h>
++#include <linux/ioprio.h>
++#include <linux/moduleparam.h>
++#include <linux/mount.h>
++#include <linux/uaccess.h>
++#include <linux/xarray.h>
++
++#include "f2fs.h"
++#include "vip.h"
++
++#define F2FS_VIP_MAX_ENTRIES	1000
++
++/* A ROM sysfs write cannot opt the kernel in to this experiment. */
++static bool vip_file_opt_in __read_mostly;
++module_param(vip_file_opt_in, bool, 0444);
++MODULE_PARM_DESC(vip_file_opt_in, "Allow per-superblock F2FS VIP opt-in");
++
++struct f2fs_vip_state {
++	struct xarray inodes;
++	unsigned int count;
++	bool enabled;
++	struct rcu_head rcu;
++};
++
++/* Private state to avoid changing ACK inode/superblock layouts. */
++static DEFINE_XARRAY(vip_mounts);
++/*
++ * Writers serialize state, capacity and clears. Registration takes the
++ * inode's i_sem before vip_lock, as do final unlink and overwrite rename.
++ * Readers only use RCU and never retain or dereference an inode key.
++ */
++static DEFINE_MUTEX(vip_lock);
++
++static struct f2fs_vip_state *f2fs_vip_state(struct f2fs_sb_info *sbi)
++{
++	return xa_load(&vip_mounts, (unsigned long)sbi);
++}
++
++static void f2fs_vip_clear(struct f2fs_vip_state *state)
++{
++	WRITE_ONCE(state->enabled, false);
++	xa_destroy(&state->inodes);
++	state->count = 0;
++}
++
++void f2fs_vip_disable(struct f2fs_sb_info *sbi)
++{
++	struct f2fs_vip_state *state;
++
++	if (!vip_file_opt_in)
++		return;
++
++	mutex_lock(&vip_lock);
++	state = f2fs_vip_state(sbi);
++	if (state)
++		f2fs_vip_clear(state);
++	mutex_unlock(&vip_lock);
++}
++
++void f2fs_vip_destroy(struct f2fs_sb_info *sbi)
++{
++	struct f2fs_vip_state *state;
++
++	if (!vip_file_opt_in)
++		return;
++
++	mutex_lock(&vip_lock);
++	state = xa_erase(&vip_mounts, (unsigned long)sbi);
++	if (state) {
++		f2fs_vip_clear(state);
++		kfree_rcu(state, rcu);
++	}
++	mutex_unlock(&vip_lock);
++}
++
++static bool f2fs_vip_writable(struct f2fs_sb_info *sbi)
++{
++	return !(READ_ONCE(sbi->sb->s_flags) & SB_RDONLY) &&
++		!f2fs_dev_is_readonly(sbi) &&
++		!is_sbi_flag_set(sbi, SBI_IS_SHUTDOWN) && !f2fs_cp_error(sbi);
++}
++
++bool f2fs_vip_enabled(struct f2fs_sb_info *sbi)
++{
++	struct f2fs_vip_state *state;
++	bool enabled = false;
++
++	if (!vip_file_opt_in)
++		return false;
++
++	rcu_read_lock();
++	state = f2fs_vip_state(sbi);
++	if (state && READ_ONCE(state->enabled))
++		enabled = f2fs_vip_writable(sbi);
++	rcu_read_unlock();
++	return enabled;
++}
++
++int f2fs_vip_enable(struct f2fs_sb_info *sbi)
++{
++	struct f2fs_vip_state *state;
++	int ret = 0;
++
++	if (!vip_file_opt_in)
++		return -EOPNOTSUPP;
++
++	/* Do not block sysfs removal waiting for unmount's write lock. */
++	if (!down_read_trylock(&sbi->sb->s_umount))
++		return -EAGAIN;
++	if (!f2fs_vip_writable(sbi)) {
++		ret = -EROFS;
++		goto out_umount;
++	}
++
++	mutex_lock(&vip_lock);
++	state = f2fs_vip_state(sbi);
++	if (!state) {
++		state = kzalloc(sizeof(*state), GFP_NOFS);
++		if (!state) {
++			ret = -ENOMEM;
++			goto out_unlock;
++		}
++		xa_init(&state->inodes);
++		ret = xa_insert(&vip_mounts, (unsigned long)sbi, state, GFP_NOFS);
++		if (ret) {
++			kfree(state);
++			goto out_unlock;
++		}
++	}
++	WRITE_ONCE(state->enabled, true);
++	pr_info_once("%s\n", "f2fs-vip-exp");
++out_unlock:
++	mutex_unlock(&vip_lock);
++out_umount:
++	up_read(&sbi->sb->s_umount);
++	return ret;
++}
++
++static bool f2fs_vip_remove(struct f2fs_vip_state *state, struct inode *inode)
++{
++	if (!xa_erase(&state->inodes, (unsigned long)inode))
++		return false;
++	state->count--;
++	return true;
++}
++
++void f2fs_vip_forget_inode(struct inode *inode)
++{
++	struct f2fs_vip_state *state;
++
++	if (!vip_file_opt_in || !S_ISREG(inode->i_mode))
++		return;
++
++	/* Without this inode present, there is nothing for eviction to remove. */
++	rcu_read_lock();
++	state = f2fs_vip_state(F2FS_I_SB(inode));
++	if (!state || !xa_load(&state->inodes, (unsigned long)inode)) {
++		rcu_read_unlock();
++		return;
++	}
++	rcu_read_unlock();
++
++	mutex_lock(&vip_lock);
++	state = f2fs_vip_state(F2FS_I_SB(inode));
++	if (state)
++		f2fs_vip_remove(state, inode);
++	mutex_unlock(&vip_lock);
++}
++
++int f2fs_vip_ioctl(struct file *file, unsigned long arg)
++{
++	struct inode *inode = file_inode(file);
++	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
++	struct f2fs_vip_state *state;
++	unsigned long index = (unsigned long)inode;
++	__u32 flag;
++	int ret;
++
++	if (!vip_file_opt_in || !S_ISREG(inode->i_mode))
++		return -EOPNOTSUPP;
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++	if (get_user(flag, (__u32 __user *)arg))
++		return -EFAULT;
++	ret = mnt_want_write_file(file);
++	if (ret)
++		return ret;
++
++	/* Last unlink and rename-over drop i_nlink under this same i_sem. */
++	f2fs_down_read(&F2FS_I(inode)->i_sem);
++	mutex_lock(&vip_lock);
++	state = f2fs_vip_state(sbi);
++	if (!state || !state->enabled) {
++		ret = -EOPNOTSUPP;
++	} else if (!f2fs_vip_writable(sbi)) {
++		ret = -EROFS;
++	} else if (flag == 0) {
++		ret = f2fs_vip_remove(state, inode) ? 0 : -ENOENT;
++	} else if (!inode->i_nlink) {
++		ret = -ENOENT;
++	} else if (xa_load(&state->inodes, index)) {
++		ret = -EEXIST;
++	} else if (state->count >= F2FS_VIP_MAX_ENTRIES) {
++		ret = -ENOSPC;
++	} else {
++		/* Eviction takes vip_lock. Do not enter filesystem reclaim. */
++		ret = xa_insert(&state->inodes, index, xa_mk_value(1), GFP_NOFS);
++		if (!ret)
++			state->count++;
++	}
++	mutex_unlock(&vip_lock);
++	f2fs_up_read(&F2FS_I(inode)->i_sem);
++	mnt_drop_write_file(file);
++	return ret;
++}
++
++void f2fs_vip_set_read_ioprio(struct inode *inode, struct bio *bio)
++{
++	struct f2fs_sb_info *sbi;
++	struct f2fs_vip_state *state;
++
++	if (!vip_file_opt_in || !S_ISREG(inode->i_mode))
++		return;
++
++	sbi = F2FS_I_SB(inode);
++	rcu_read_lock();
++	state = f2fs_vip_state(sbi);
++	if (state && READ_ONCE(state->enabled) &&
++	    xa_load(&state->inodes, (unsigned long)inode) &&
++	    READ_ONCE(inode->i_nlink) && f2fs_vip_writable(sbi))
++		bio->bi_ioprio = IOPRIO_PRIO_VALUE(IOPRIO_CLASS_RT, 0);
++	rcu_read_unlock();
++}
+diff --git a/fs/f2fs/vip.h b/fs/f2fs/vip.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..723c6648ede7bdf70e47fa3a96ab80f4d69c1289
+--- /dev/null
++++ b/fs/f2fs/vip.h
+@@ -0,0 +1,27 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _F2FS_VIP_H
++#define _F2FS_VIP_H
++
++struct bio;
++struct f2fs_sb_info;
++struct file;
++struct inode;
++
++#ifdef CONFIG_F2FS_VIP_FILE
++bool f2fs_vip_enabled(struct f2fs_sb_info *sbi);
++int f2fs_vip_enable(struct f2fs_sb_info *sbi);
++void f2fs_vip_disable(struct f2fs_sb_info *sbi);
++void f2fs_vip_destroy(struct f2fs_sb_info *sbi);
++void f2fs_vip_forget_inode(struct inode *inode);
++int f2fs_vip_ioctl(struct file *file, unsigned long arg);
++void f2fs_vip_set_read_ioprio(struct inode *inode, struct bio *bio);
++#else
++static inline void f2fs_vip_disable(struct f2fs_sb_info *sbi) { }
++static inline void f2fs_vip_destroy(struct f2fs_sb_info *sbi) { }
++static inline void f2fs_vip_forget_inode(struct inode *inode) { }
++static inline void f2fs_vip_set_read_ioprio(struct inode *inode, struct bio *bio)
++{
++}
++#endif
++
++#endif /* _F2FS_VIP_H */
+diff --git a/include/uapi/linux/f2fs.h b/include/uapi/linux/f2fs.h
+index 795e262583552d2cfb4b5bd9767b3e31672c3e65..134b8c0392d6b8bf7931fdb26f6116b7f518d9fe 100644
+--- a/include/uapi/linux/f2fs.h
++++ b/include/uapi/linux/f2fs.h
+@@ -46,6 +46,9 @@
+ #define F2FS_IOC_GET_DEV_ALIAS_FILE	_IOR(F2FS_IOCTL_MAGIC, 26, __u32)
+ #define F2FS_IOC_IO_PRIO		_IOW(F2FS_IOCTL_MAGIC, 27, __u32)
+ 
++/* Volatile buffered-read priority: nonzero registers, zero unregisters. */
++#define F2FS_IOC_SET_VIP_FILE		_IOW(F2FS_IOCTL_MAGIC, 0xc8, __u32)
++
+ /*
+  * should be same as XFS_IOC_GOINGDOWN.
+  * Flags for going down operation used by FS_IOC_GOINGDOWN
