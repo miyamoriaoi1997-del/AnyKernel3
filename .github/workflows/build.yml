@@ -518,14 +518,14 @@ jobs:
             python3 "$GITHUB_WORKSPACE/scripts/install-batch.py" .
             # Nihilys Ultimate defaults to ADIOS on queues that permit scheduling.
             python3 - <<'PY'
-            from pathlib import Path
-            p = Path('block/elevator.c')
-            text = p.read_text()
-            anchor = 'if (q->nr_hw_queues != 1 &&\n\t    !blk_mq_is_shared_tags(q->tag_set->flags))'
-            assert text.count(anchor) == 1
-            text = text.replace(anchor, 'if (IS_ENABLED(CONFIG_MQ_IOSCHED_ADIOS))\n\t\treturn elevator_find_get("adios");\n\n\t' + anchor)
-            p.write_text(text)
-            PY
+          from pathlib import Path
+          p = Path('block/elevator.c')
+          text = p.read_text()
+          anchor = 'if (q->nr_hw_queues != 1 &&\n\t    !blk_mq_is_shared_tags(q->tag_set->flags))'
+          assert text.count(anchor) == 1
+          text = text.replace(anchor, 'if (IS_ENABLED(CONFIG_MQ_IOSCHED_ADIOS))\n\t\treturn elevator_find_get("adios");\n\n\t' + anchor)
+          p.write_text(text)
+          PY
             test ! -e block/adios.c
             curl -fsSL --retry 3 https://raw.githubusercontent.com/YuzakiKokuban/android_kernel_xiaomi_sm8850/800c99a9477cae73e47bb3a19b45a31d9a2c9e7a/block/adios.c -o block/adios.c
             echo '3029889c1f2fe3087a96fbd66f82b5e8ec13816c97b76ae83fb622da80f22a12  block/adios.c' | sha256sum -c -
