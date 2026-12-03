@@ -2122,7 +2122,10 @@ jobs:
                 if [ "${{ inputs.mlgo_oryon1 }}" = true ]; then
                   tc=prebuilts/clang/host/linux-x86
                   rev=70a12c4fe88940ab2b0e6d763492dffa2f07e15a
-                  git -C "$tc" fetch --depth=1 origin "$rev" || exit 1
+                  git -C "$tc" remote add nova-clang https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 || exit 1
+                  git -C "$tc" config remote.nova-clang.promisor true || exit 1
+                  git -C "$tc" config remote.nova-clang.partialclonefilter blob:none || exit 1
+                  git -C "$tc" fetch --depth=1 --filter=blob:none nova-clang "$rev" || exit 1
                   git -C "$tc" checkout "$rev" -- clang-r547379 || exit 1
                   sed -i 's/^CLANG_VERSION=r536225$/CLANG_VERSION=r547379/' common/build.config.constants || exit 1
                   grep -qx 'CLANG_VERSION=r547379' common/build.config.constants || exit 1
