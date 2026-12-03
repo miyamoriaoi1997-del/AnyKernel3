@@ -514,6 +514,10 @@ jobs:
           git apply --check --whitespace=error "$patch"
           git apply --whitespace=error "$patch"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-lz4p-default-patch.sha256"
+          if [ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch ]; then
+            python3 "$GITHUB_WORKSPACE/scripts/install-batch.py" .
+            sha256sum block/blk-core.c crypto/lz4p-crypto.c crypto/lz4p/lz4p-batch-*.inc > "$GITHUB_WORKSPACE/build-logs/xiaomi17-lz4p-batch.sha256"
+          fi
 
       - name: Apply Xiaomi 17 opt-in F2FS VIP File port
         if: inputs.xiaomi17_vip
