@@ -4,6 +4,15 @@ permissions:
   actions: write
 on:
   workflow_dispatch:
+    inputs:
+      mlgo_oryon1:
+        description: Build SFI4 with Android r547379, MLGO and Oryon-1 tuning
+        type: boolean
+        default: false
+      mlgo_regalloc:
+        description: Enable the SFI4 MLGO register allocation experiment
+        type: boolean
+        default: false
   push:
     branches: [xiaomi17-nova-lz4p-sfi4]
 
@@ -179,6 +188,8 @@ jobs:
       build_time: 'Tue Dec 1 23:59:48 UTC 2026'
       standby_workqueue: true
       standby_ab_group: B-on
+      mlgo_oryon1: ${{ inputs.mlgo_oryon1 || false }}
+      mlgo_regalloc: ${{ inputs.mlgo_regalloc || false }}
       xiaomi17_pinned_manifest: true
       xiaomi17_sfi: true
       xiaomi17_fq_codel: true

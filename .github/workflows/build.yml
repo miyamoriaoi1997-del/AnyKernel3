@@ -65,6 +65,12 @@ on:
         default: ""
 
       # ==================== 功能开关 ====================
+      mlgo_oryon1:
+        type: boolean
+        default: false
+      mlgo_regalloc:
+        type: boolean
+        default: false
       standby_workqueue:
         required: false
         type: boolean
@@ -2095,6 +2101,36 @@ jobs:
                 KVER_NUM="${{ inputs.kernel_version }}"
                 if [ "$(printf '%s\n' "6.12" "$KVER_NUM" | sort -V | head -1)" = "6.12" ]; then
                   LTO_FLAG="--lto=none"
+                fi
+                if [ "${{ inputs.xiaomi17_pinned_manifest }}" = true ]; then
+                  clang=prebuilts/clang/host/linux-x86/clang-r536225/bin/clang
+                  report="$LOG_DIR/oryon-mtune.txt"
+                  "$clang" --version > "$report" || exit 1
+                  "$clang" --target=aarch64-linux-gnu --print-supported-cpus >> "$report" 2>&1 || exit 1
+                  # Compile a positive control first to distinguish missing CPU models from a broken toolchain.
+                  for cpu in generic sm8850 oryon-3 oryon oryon-1; do
+                    echo "Testing -mtune=$cpu" >> "$report"
+                    if "$clang" --target=aarch64-linux-gnu -Werror -O2 "-mtune=$cpu" -x c -c -o /dev/null - <<< 'int f(int x){return x+1;}' >> "$report" 2>&1; then
+                      echo "$cpu: accepted" >> "$report"
+                    else
+                      echo "$cpu: rejected" >> "$report"
+                      [ "$cpu" != generic ] || { cat "$report"; exit 1; }
+                    fi
+                  done
+                  cat "$report"
+                fi
+                if [ "${{ inputs.mlgo_oryon1 }}" = true ]; then
+                  tc=prebuilts/clang/host/linux-x86
+                  rev=70a12c4fe88940ab2b0e6d763492dffa2f07e15a
+                  git -C "$tc" fetch --depth=1 origin "$rev" || exit 1
+                  git -C "$tc" checkout "$rev" -- clang-r547379 || exit 1
+                  sed -i 's/^CLANG_VERSION=r536225$/CLANG_VERSION=r547379/' common/build.config.constants || exit 1
+                  grep -qx 'CLANG_VERSION=r547379' common/build.config.constants || exit 1
+                  python3 "$GITHUB_WORKSPACE/scripts/enable-regalloc.py" common "$tc/clang-r547379/bin/clang" --oryon-1 || exit 1
+                elif [ "${{ inputs.mlgo_regalloc }}" = true ]; then
+                  compilers=(prebuilts/clang/host/linux-x86/clang-r536225*/bin/clang)
+                  [ "${#compilers[@]}" -eq 1 ] || exit 1
+                  python3 "$GITHUB_WORKSPACE/scripts/enable-regalloc.py" common "${compilers[0]}" || exit 1
                 fi
                 tools/bazel build --disk_cache=/home/runner/.cache/bazel --config=fast $LTO_FLAG $FRAG_FLAG //common:kernel_aarch64_dist || exit 1
                 strings ./bazel-bin/common/kernel_aarch64/Image | grep 'Linux version'
