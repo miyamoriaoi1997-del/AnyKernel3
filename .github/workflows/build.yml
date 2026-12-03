@@ -516,6 +516,13 @@ jobs:
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-lz4p-default-patch.sha256"
           if [ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch ]; then
             python3 "$GITHUB_WORKSPACE/scripts/install-batch.py" .
+            # GPL-2.0 ADIOS from Kokuban; retain the platform default elevator.
+            test ! -e block/adios.c
+            curl -fsSL --retry 3 https://raw.githubusercontent.com/YuzakiKokuban/android_kernel_xiaomi_sm8850/800c99a9477cae73e47bb3a19b45a31d9a2c9e7a/block/adios.c -o block/adios.c
+            echo '3029889c1f2fe3087a96fbd66f82b5e8ec13816c97b76ae83fb622da80f22a12  block/adios.c' | sha256sum -c -
+            sed -i '/^config MQ_IOSCHED_KYBER$/i config MQ_IOSCHED_ADIOS\n\tbool "Adaptive Deadline I/O scheduler"\n' block/Kconfig.iosched
+            grep -qx 'config MQ_IOSCHED_ADIOS' block/Kconfig.iosched
+            printf '\nobj-$(CONFIG_MQ_IOSCHED_ADIOS) += adios.o\n' >> block/Makefile
             sha256sum block/blk-core.c crypto/lz4p-crypto.c crypto/lz4p/lz4p-batch-*.inc > "$GITHUB_WORKSPACE/build-logs/xiaomi17-lz4p-batch.sha256"
           fi
 
@@ -2082,6 +2089,9 @@ jobs:
                   fi
                   if [ "${{ inputs.xiaomi17_lz4p_crypto }}" = true ]; then
                     bash common/scripts/config --file "$FRAG" --enable NOVA_CRYPTO_LZ4P || exit 1
+                    if [ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch ] && [ "${{ inputs.xiaomi17_lz4p_default }}" = true ]; then
+                      bash common/scripts/config --file "$FRAG" --enable LRU_GEN --enable LRU_GEN_ENABLED --enable MQ_IOSCHED_ADIOS || exit 1
+                    fi
                   fi
                   if [ "${{ inputs.xiaomi17_vip }}" = true ]; then
                     bash common/scripts/config --file "$FRAG" --enable F2FS_VIP_FILE || exit 1
