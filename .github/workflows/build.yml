@@ -2199,7 +2199,7 @@ jobs:
                   if [ "${{ inputs.xiaomi17_sfi }}" = "true" ]; then
                     grep -Fx 'CONFIG_NOVA_XIAOMI_BLK_SFI=y' "$LOG_DIR/standby-effective.config" || exit 1
                     LC_ALL=C grep -aFq 'sfi_tag_limit_threshold' "$IMAGE" || exit 1
-                    LC_ALL=C grep -aFq 'Nova SFI4 userdata queue' "$IMAGE" || exit 1
+                    LC_ALL=C grep -aFq 'Nova SFI2 userdata queue' "$IMAGE" || exit 1
                   elif grep -Eq '^CONFIG_NOVA_XIAOMI_BLK_SFI=[ym]$' "$LOG_DIR/standby-effective.config"; then
                     exit 1
                   fi
