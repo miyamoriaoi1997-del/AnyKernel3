@@ -1,0 +1,27 @@
+--- a/fs/timerfd.c
++++ b/fs/timerfd.c
+@@ -21,6 +21,7 @@
+ #include <linux/spinlock.h>
+ #include <linux/time.h>
+ #include <linux/hrtimer.h>
++#include <linux/nihilys_slack.h>
+ #include <linux/anon_inodes.h>
+ #include <linux/timerfd.h>
+ #include <linux/syscalls.h>
+@@ -223,7 +224,15 @@
+ 			else
+ 				alarm_start_relative(&ctx->t.alarm, texp);
+ 		} else {
+-			hrtimer_start(&ctx->t.tmr, texp, htmode);
++			u64 range = 0;
++
++			/* Coalesce long background relative one-shots only. */
++			if (clockid == CLOCK_MONOTONIC && htmode == HRTIMER_MODE_REL &&
++			    !ctx->tintv && texp >= NSEC_PER_SEC &&
++			    current->timer_slack_ns < 50000000ULL &&
++			    nihilys_wait_slack(current->timer_slack_ns) == 50000000ULL)
++				range = 5000000ULL;
++			hrtimer_start_range_ns(&ctx->t.tmr, texp, range, htmode);
+ 		}
+ 
+ 		if (timerfd_canceled(ctx))
