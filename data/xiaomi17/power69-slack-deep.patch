@@ -1,0 +1,95 @@
+--- /dev/null
++++ b/include/linux/nihilys_slack.h
+@@ -0,0 +1,31 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_NIHILYS_SLACK_H
++#define _LINUX_NIHILYS_SLACK_H
++#include <linux/cgroup.h>
++#include <linux/sched/rt.h>
++#include <linux/string.h>
++
++/* Classify at arm time: migration never changes the thread's saved slack. */
++static inline u64 nihilys_wait_slack(u64 slack)
++{
++#ifdef CONFIG_CPUSETS
++	struct cgroup *group;
++	char name[24];
++	int len;
++
++	if (!slack || slack >= 50000000ULL || rt_task(current) ||
++	    current->flags & PF_KTHREAD || slack != current->default_timer_slack_ns)
++		return slack;
++	rcu_read_lock();
++	group = task_css(current, cpuset_cgrp_id)->cgroup;
++	if (cgroup_parent(group) && !cgroup_parent(cgroup_parent(group))) {
++		len = cgroup_name(group, name, sizeof(name));
++		if (len > 0 && len < (int)sizeof(name) &&
++		    (!strcmp(name, "background") || !strcmp(name, "system-background")))
++			slack = 50000000ULL;
++	}
++	rcu_read_unlock();
++#endif
++	return slack;
++}
++#endif
+--- a/fs/select.c
++++ b/fs/select.c
+@@ -29,6 +29,7 @@
+ #include <linux/fs.h>
+ #include <linux/rcupdate.h>
+ #include <linux/hrtimer.h>
++#include <linux/nihilys_slack.h>
+ #include <linux/freezer.h>
+ #include <net/busy_poll.h>
+ #include <linux/vmalloc.h>
+@@ -77,7 +78,7 @@
+ {
+ 	u64 ret;
+ 	struct timespec64 now;
+-	u64 slack = current->timer_slack_ns;
++	u64 slack = nihilys_wait_slack(current->timer_slack_ns);
+ 
+ 	if (slack == 0)
+ 		return 0;
+--- a/kernel/time/hrtimer.c
++++ b/kernel/time/hrtimer.c
+@@ -26,6 +26,7 @@
+ #include <linux/export.h>
+ #include <linux/percpu.h>
+ #include <linux/hrtimer.h>
++#include <linux/nihilys_slack.h>
+ #include <linux/notifier.h>
+ #include <linux/syscalls.h>
+ #include <linux/interrupt.h>
+@@ -2137,7 +2138,7 @@
+ 	struct restart_block *restart;
+ 	struct hrtimer_sleeper t;
+ 	ktime_t expires = rqtp;
+-	u64 delta_ns = current->timer_slack_ns;
++	u64 delta_ns = nihilys_wait_slack(current->timer_slack_ns);
+ 	int ret = 0;
+ 
+ 	trace_android_vh_adjust_timer_slack(current, &expires, &delta_ns,
+--- a/kernel/power/suspend.c
++++ b/kernel/power/suspend.c
+@@ -216,6 +216,7 @@
+  */
+ void suspend_set_ops(const struct platform_suspend_ops *ops)
+ {
++	static bool deep_default_applied;
+ 	unsigned int sleep_flags;
+ 
+ 	sleep_flags = lock_system_sleep();
+@@ -230,7 +231,11 @@
+ 	}
+ 	if (valid_state(PM_SUSPEND_MEM)) {
+ 		mem_sleep_states[PM_SUSPEND_MEM] = mem_sleep_labels[PM_SUSPEND_MEM];
+-		if (mem_sleep_default >= PM_SUSPEND_MEM)
++		/* Prefer deep on first valid platform registration. */
++		if (!deep_default_applied) {
++			mem_sleep_current = PM_SUSPEND_MEM;
++			deep_default_applied = true;
++		} else if (mem_sleep_default >= PM_SUSPEND_MEM)
+ 			mem_sleep_current = PM_SUSPEND_MEM;
+ 	}
+ 

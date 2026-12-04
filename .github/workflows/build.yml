@@ -486,6 +486,10 @@ jobs:
             echo "5429334d615e2bd09f27704f8b357633d395eb20f510c14af62f441b70fa42c2  $patch" | sha256sum -c -
             git apply --check --whitespace=error "$patch"
             git apply --whitespace=error "$patch"
+            patch="$GITHUB_WORKSPACE/data/xiaomi17/power69-slack-deep.patch"
+            echo "e28b454c4022667180ce227e32174ef805546b53bc98140557a7b726d66fc906  $patch" | sha256sum -c -
+            git apply --check --whitespace=error "$patch"
+            git apply --whitespace=error "$patch"
           fi
 
       - name: Apply UFS fast discard experiment
