@@ -1,0 +1,19 @@
+name: Read pinned ACK reclaim sources
+on: push
+permissions: {}
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Extract reclaim and freezer source files
+        run: |
+          set -euo pipefail
+          for path in mm/vmscan.c kernel/cgroup/freezer.c kernel/cgroup/cgroup.c; do
+            mkdir -p "source/$(dirname "$path")"
+            curl --retry 3 --max-time 60 -fsSL "https://android.googlesource.com/kernel/common/+/67990037d1dc2e699900b12b5f4cefc8c92fa7de/$path?format=TEXT" | base64 -d > "source/$path"
+            test -s "source/$path"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinned-ack-reclaim
+          path: source/
