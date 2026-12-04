@@ -474,9 +474,16 @@ jobs:
           git apply --check --whitespace=error "$patch"
           git apply --whitespace=error "$patch"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-sfi4-userdata-patch.sha256"
-          if [ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch ]; then
+          if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 ]]; then
             patch="$GITHUB_WORKSPACE/data/xiaomi17/retention.patch"
             echo "73e51b9f8e7ba9a57b594e587d7f13deec61e7fd95cd286a1de860e3e6662b28  $patch" | sha256sum -c -
+            git apply --check --whitespace=error "$patch"
+            git apply --whitespace=error "$patch"
+          fi
+
+          if [ "$GITHUB_REF_NAME" = nihilys-power69 ]; then
+            patch="$GITHUB_WORKSPACE/data/xiaomi17/power69-intervals.patch"
+            echo "5429334d615e2bd09f27704f8b357633d395eb20f510c14af62f441b70fa42c2  $patch" | sha256sum -c -
             git apply --check --whitespace=error "$patch"
             git apply --whitespace=error "$patch"
           fi
@@ -520,7 +527,7 @@ jobs:
           git apply --check --whitespace=error "$patch"
           git apply --whitespace=error "$patch"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-lz4p-default-patch.sha256"
-          if [ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch ]; then
+          if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 ]]; then
             python3 "$GITHUB_WORKSPACE/scripts/install-batch.py" .
             patch="$GITHUB_WORKSPACE/data/xiaomi17/f2fs-ack.patch"
             echo "052e3e70496d42f619282f25e10de96790ae2203405c98c27b8f46f89b18b096  $patch" | sha256sum -c -
@@ -2112,7 +2119,7 @@ jobs:
                   fi
                   if [ "${{ inputs.xiaomi17_lz4p_crypto }}" = true ]; then
                     bash common/scripts/config --file "$FRAG" --enable NOVA_CRYPTO_LZ4P || exit 1
-                    if [ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch ] && [ "${{ inputs.xiaomi17_lz4p_default }}" = true ]; then
+                    if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 ]] && [ "${{ inputs.xiaomi17_lz4p_default }}" = true ]; then
                       bash common/scripts/config --file "$FRAG" --enable LRU_GEN --enable LRU_GEN_ENABLED --enable MQ_IOSCHED_ADIOS || exit 1
                     fi
                   fi
