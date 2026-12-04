@@ -474,6 +474,12 @@ jobs:
           git apply --check --whitespace=error "$patch"
           git apply --whitespace=error "$patch"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-sfi4-userdata-patch.sha256"
+          if [ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch ]; then
+            patch="$GITHUB_WORKSPACE/data/xiaomi17/retention.patch"
+            echo "dc9e025da4a6b5a14534011acb347d698461fd8d980c99d18b329dc65f1aaa86  $patch" | sha256sum -c -
+            git apply --check --whitespace=error "$patch"
+            git apply --whitespace=error "$patch"
+          fi
 
       - name: Apply UFS fast discard experiment
         if: inputs.xiaomi17_fast_discard
