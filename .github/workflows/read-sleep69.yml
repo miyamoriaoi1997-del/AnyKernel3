@@ -1,0 +1,26 @@
+name: Read pinned ACK sleep sources
+on:
+  push:
+    branches: [nihilys-sleep69]
+    paths: [.github/workflows/read-sleep69.yml]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch source files at the baseline revision
+        shell: bash
+        run: |
+          set -eu -o pipefail
+          rev=67990037d1dc2e699900b12b5f4cefc8c92fa7de
+          for path in mm/vmstat.c mm/page-writeback.c kernel/time/hrtimer.c fs/select.c kernel/time/posix-timers.c kernel/sys.c kernel/power/suspend.c kernel/power/Kconfig kernel/cgroup/cpuset.c include/linux/cpuset.h; do
+            mkdir -p "sources/$(dirname "$path")"
+            curl -fsSL --retry 3 "https://android.googlesource.com/kernel/common/+/$rev/$path?format=TEXT" | base64 -d > "sources/$path"
+            test -s "sources/$path"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinned-ack-sleep69
+          path: sources/
