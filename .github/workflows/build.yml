@@ -2107,7 +2107,7 @@ jobs:
                   if [ "${{ inputs.xiaomi17_lz4p_crypto }}" = true ]; then
                     bash common/scripts/config --file "$FRAG" --enable NOVA_CRYPTO_LZ4P || exit 1
                     if [ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch ] && [ "${{ inputs.xiaomi17_lz4p_default }}" = true ]; then
-                      bash common/scripts/config --file "$FRAG" --enable LRU_GEN --disable LRU_GEN_ENABLED --enable MQ_IOSCHED_ADIOS || exit 1
+                      bash common/scripts/config --file "$FRAG" --enable LRU_GEN --enable LRU_GEN_ENABLED --enable MQ_IOSCHED_ADIOS || exit 1
                     fi
                   fi
                   if [ "${{ inputs.xiaomi17_vip }}" = true ]; then

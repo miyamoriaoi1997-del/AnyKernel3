@@ -14,7 +14,7 @@ index 138a467..12ddeac 100644
  	  Expose per-queue controls for limiting background cpuset tasks
  	  when the normal request tag bitmap is near capacity. The limit
 -	  starts disabled for each queue.
-+	  starts enabled with a threshold of four on the UFS userdata queue.
++	  starts enabled with a threshold of two on the UFS userdata queue.
  
  config BLOCK_LEGACY_AUTOLOAD
  	bool "Legacy autoloading support"
@@ -148,9 +148,9 @@ index cf2d980..a9365b4 100644
 +
 +	spin_lock_irqsave(&q->queue_lock, flags);
 +	if (!test_and_set_bit(BLK_SFI_CONFIGURED, &sfi->flags)) {
-+		WRITE_ONCE(sfi->threshold, 4);
++		WRITE_ONCE(sfi->threshold, 2);
 +		set_bit(BLK_SFI_TAG_LIMIT, &sfi->flags);
-+		pr_info("Nova SFI4 userdata queue %s enabled\n", disk->disk_name);
++		pr_info("Nova SFI2 userdata queue %s enabled\n", disk->disk_name);
 +	}
 +	spin_unlock_irqrestore(&q->queue_lock, flags);
 +}
