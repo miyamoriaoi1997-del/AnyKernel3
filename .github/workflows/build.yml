@@ -516,6 +516,14 @@ jobs:
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-lz4p-default-patch.sha256"
           if [ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch ]; then
             python3 "$GITHUB_WORKSPACE/scripts/install-batch.py" .
+            patch="$GITHUB_WORKSPACE/data/xiaomi17/f2fs-ack.patch"
+            echo "052e3e70496d42f619282f25e10de96790ae2203405c98c27b8f46f89b18b096  $patch" | sha256sum -c -
+            git apply --check "$patch"
+            git apply "$patch"
+            patch="$GITHUB_WORKSPACE/data/xiaomi17/dwc3-ack.patch"
+            echo "34d114000eec7138bc32924b09d5a62901d816a9191691ce4cbc1ec075c214c5  $patch" | sha256sum -c -
+            git apply --check "$patch"
+            git apply "$patch"
             # Nihilys Ultimate defaults to ADIOS on queues that permit scheduling.
             python3 - <<'PY'
           from pathlib import Path
@@ -2099,7 +2107,7 @@ jobs:
                   if [ "${{ inputs.xiaomi17_lz4p_crypto }}" = true ]; then
                     bash common/scripts/config --file "$FRAG" --enable NOVA_CRYPTO_LZ4P || exit 1
                     if [ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch ] && [ "${{ inputs.xiaomi17_lz4p_default }}" = true ]; then
-                      bash common/scripts/config --file "$FRAG" --enable LRU_GEN --enable LRU_GEN_ENABLED --enable MQ_IOSCHED_ADIOS || exit 1
+                      bash common/scripts/config --file "$FRAG" --disable LRU_GEN --disable LRU_GEN_ENABLED --enable MQ_IOSCHED_ADIOS || exit 1
                     fi
                   fi
                   if [ "${{ inputs.xiaomi17_vip }}" = true ]; then
