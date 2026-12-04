@@ -470,7 +470,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/build-logs"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-sfi-patch.sha256"
           patch="$GITHUB_WORKSPACE/data/xiaomi17/sfi4-userdata.patch"
-          echo "fcc2dccf3e9fa2cef195b4c188f74f0162214795c237a9253c2ea88675bf9806  $patch" | sha256sum -c -
+          echo "72f33d4e37ca9c07b5c5b66ff047ffc811cd56f71f3e323dcfd89db8413c1c5b  $patch" | sha256sum -c -
           git apply --check --whitespace=error "$patch"
           git apply --whitespace=error "$patch"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-sfi4-userdata-patch.sha256"
