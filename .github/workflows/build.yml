@@ -598,6 +598,12 @@ jobs:
             echo "$expected  $patch" | sha256sum -c -
             git apply --check "$patch"
             git apply "$patch"
+            if [[ "$GITHUB_REF_NAME" = Nihilys6.12.96 ]]; then
+              patch="$GITHUB_WORKSPACE/data/xiaomi17/dwc3-vbus-private-6.12.96.patch"
+              echo "8ecaa478ee97bfd9bcf7411b725a85e2aad040ecbe4e86b8ba3557f48c85b507  $patch" | sha256sum -c -
+              git apply --check --whitespace=error "$patch"
+              git apply --whitespace=error "$patch"
+            fi
             # Nihilys Ultimate defaults to ADIOS on queues that permit scheduling.
             python3 - <<'PY'
           from pathlib import Path

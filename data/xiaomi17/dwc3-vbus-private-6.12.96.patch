@@ -1,0 +1,151 @@
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+index 9b02023..190688c 100644
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -2140,18 +2140,41 @@ static int dwc3_get_num_ports(struct dwc3 *dwc)
+ 	return 0;
+ }
+ 
++/* Keep asynchronous power-supply state private to the core allocation. */
++struct dwc3_core_private {
++	struct dwc3 dwc;
++	struct work_struct vbus_draw_work;
++	unsigned int current_limit;
++};
++
++static struct dwc3_core_private *dwc3_priv(struct dwc3 *dwc)
++{
++	return container_of(dwc, struct dwc3_core_private, dwc);
++}
++
++void dwc3_schedule_vbus_draw(struct dwc3 *dwc, unsigned int mA)
++{
++	struct dwc3_core_private *priv = dwc3_priv(dwc);
++
++	WRITE_ONCE(priv->current_limit, mA);
++	schedule_work(&priv->vbus_draw_work);
++}
++
+ static void dwc3_vbus_draw_work(struct work_struct *work)
+ {
+-	struct dwc3 *dwc = container_of(work, struct dwc3, vbus_draw_work);
++	struct dwc3_core_private *priv = container_of(work, struct dwc3_core_private,
++						      vbus_draw_work);
++	struct dwc3 *dwc = &priv->dwc;
++	unsigned int mA = READ_ONCE(priv->current_limit);
+ 	union power_supply_propval val = {0};
+ 	int ret;
+ 
+-	val.intval = 1000 * (dwc->current_limit);
++	val.intval = 1000 * mA;
+ 	ret = power_supply_set_property(dwc->usb_psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &val);
+ 
+ 	if (ret < 0)
+ 		dev_dbg(dwc->dev, "Error (%d) setting vbus draw (%d mA)\n",
+-			ret, dwc->current_limit);
++			ret, mA);
+ }
+ 
+ static struct power_supply *dwc3_get_usb_power_supply(struct dwc3 *dwc)
+@@ -2168,22 +2191,32 @@ static struct power_supply *dwc3_get_usb_power_supply(struct dwc3 *dwc)
+ 	if (!usb_psy)
+ 		return ERR_PTR(-EPROBE_DEFER);
+ 
+-	INIT_WORK(&dwc->vbus_draw_work, dwc3_vbus_draw_work);
++	INIT_WORK(&dwc3_priv(dwc)->vbus_draw_work, dwc3_vbus_draw_work);
+ 	return usb_psy;
+ }
+ 
++static void dwc3_put_usb_power_supply(struct dwc3 *dwc)
++{
++	if (dwc->usb_psy) {
++		cancel_work_sync(&dwc3_priv(dwc)->vbus_draw_work);
++		power_supply_put(dwc->usb_psy);
++	}
++}
++
+ static int dwc3_probe(struct platform_device *pdev)
+ {
+ 	struct device		*dev = &pdev->dev;
+ 	struct resource		*res, dwc_res;
+ 	unsigned int		hw_mode;
+ 	void __iomem		*regs;
++	struct dwc3_core_private *priv;
+ 	struct dwc3		*dwc;
+ 	int			ret;
+ 
+-	dwc = devm_kzalloc(dev, sizeof(*dwc), GFP_KERNEL);
+-	if (!dwc)
++	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
+ 		return -ENOMEM;
++	dwc = &priv->dwc;
+ 
+ 	dwc->dev = dev;
+ 
+@@ -2346,8 +2379,7 @@ err_disable_clks:
+ err_assert_reset:
+ 	reset_control_assert(dwc->reset);
+ err_put_psy:
+-	if (dwc->usb_psy)
+-		power_supply_put(dwc->usb_psy);
++	dwc3_put_usb_power_supply(dwc);
+ 
+ 	return ret;
+ }
+@@ -2377,10 +2409,7 @@ static void dwc3_remove(struct platform_device *pdev)
+ 
+ 	dwc3_free_event_buffers(dwc);
+ 
+-	if (dwc->usb_psy) {
+-		cancel_work_sync(&dwc->vbus_draw_work);
+-		power_supply_put(dwc->usb_psy);
+-	}
++	dwc3_put_usb_power_supply(dwc);
+ }
+ 
+ #ifdef CONFIG_PM
+diff --git a/drivers/usb/dwc3/core.h b/drivers/usb/dwc3/core.h
+index e63cb78..869cb30 100644
+--- a/drivers/usb/dwc3/core.h
++++ b/drivers/usb/dwc3/core.h
+@@ -1087,8 +1087,6 @@ struct dwc3_scratchpad_array {
+  * @role_switch_default_mode: default operation mode of controller while
+  *			usb role is USB_ROLE_NONE.
+  * @usb_psy: pointer to power supply interface.
+- * @vbus_draw_work: Work to set the vbus drawing limit
+- * @current_limit: How much current to draw from vbus, in milliAmperes.
+  * @usb2_phy: pointer to USB2 PHY
+  * @usb3_phy: pointer to USB3 PHY
+  * @usb2_generic_phy: pointer to array of USB2 PHYs
+@@ -1274,8 +1272,6 @@ struct dwc3 {
+ 	enum usb_dr_mode	role_switch_default_mode;
+ 
+ 	struct power_supply	*usb_psy;
+-	struct work_struct	vbus_draw_work;
+-	unsigned int		current_limit;
+ 
+ 	u32			fladj;
+ 	u32			ref_clk_per;
+@@ -1615,6 +1611,7 @@ struct dwc3_gadget_ep_cmd_params {
+ #define DWC3_HAS_OTG			BIT(3)
+ 
+ /* prototypes */
++void dwc3_schedule_vbus_draw(struct dwc3 *dwc, unsigned int mA);
+ void dwc3_set_prtcap(struct dwc3 *dwc, u32 mode, bool ignore_susphy);
+ void dwc3_set_mode(struct dwc3 *dwc, u32 mode);
+ u32 dwc3_core_fifo_space(struct dwc3_ep *dep, u8 type);
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
+index 9b0bfbd..dce2893 100644
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -3186,8 +3186,7 @@ static int dwc3_gadget_vbus_draw(struct usb_gadget *g, unsigned int mA)
+ 	if (!dwc->usb_psy)
+ 		return -EOPNOTSUPP;
+ 
+-	dwc->current_limit = mA;
+-	schedule_work(&dwc->vbus_draw_work);
++	dwc3_schedule_vbus_draw(dwc, mA);
+ 
+ 	return 0;
+ }
