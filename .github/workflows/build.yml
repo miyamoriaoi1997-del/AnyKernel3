@@ -80,7 +80,7 @@ on:
         type: string
         default: ''
       xiaomi17_pinned_manifest:
-        description: 'Build from the resolved Nova 6.12.69 Xiaomi 17 ABI baseline manifest'
+        description: 'Use the pinned Xiaomi 17 kernel and build dependencies for the selected release'
         type: boolean
         default: false
       xiaomi17_sfi:
@@ -110,19 +110,15 @@ on:
       use_zram:
         required: true
         type: boolean
-        default: true
       use_bbg:
         required: true
         type: boolean
-        default: true
       use_net_enhance:
         required: true
         type: boolean
-        default: false
       use_kpm:
         required: true
         type: boolean
-        default: false
       use_rekernel:
         required: false
         type: boolean
@@ -138,7 +134,6 @@ on:
       enable_susfs:
         required: true
         type: boolean
-        default: true
       ksu_mode:
         required: false
         type: string
@@ -165,7 +160,7 @@ jobs:
     name: "${{ inputs.kernel_version }}.${{ inputs.display_sub || inputs.sub_level }}-${{ inputs.android_version }}-${{ inputs.os_patch_level }}-${{ inputs.ksu_variant }}"
     runs-on: ubuntu-24.04
     # repo sync 重试（3 x 20 分钟）+ 完整构建需要 60 分钟以上的余量
-    timeout-minutes: 90
+    timeout-minutes: ${{ inputs.mlgo_oryon1 && 300 || 90 }}
 
     env:
       CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
@@ -301,6 +296,18 @@ jobs:
           git clone $AOSP_MIRROR/kernel/prebuilts/build-tools -b $BRANCH --depth 1 kernel-build-tools
           git clone $AOSP_MIRROR/platform/system/tools/mkbootimg -b $BRANCH --depth 1 mkbootimg
 
+      - name: Pin packaging tools to the Power69 reference build
+        if: github.ref_name == 'Nihilys6.12.96'
+        run: |
+          while read -r dir rev; do
+            git -C "$dir" cat-file -e "$rev^{commit}" 2>/dev/null || git -C "$dir" fetch --depth=1 origin "$rev"
+            git -C "$dir" checkout --detach "$rev"
+            test "$(git -C "$dir" rev-parse HEAD)" = "$rev"
+          done <<'PINS'
+          kernel-build-tools b46264b70e3cdf70d08c9ae2df6ea3002b242ebc
+          mkbootimg f5c284e8998dd8a085cf027bb518b6c2b84cf744
+          PINS
+
       - name: 生成签名密钥
         run: |
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 > $BOOT_SIGN_KEY_PATH
@@ -345,6 +352,9 @@ jobs:
 
           echo "克隆 AnyKernel3..."
           clone_with_retry https://github.com/WildKernels/AnyKernel3.git AnyKernel3 -b "$ANYKERNEL_BRANCH"
+          if [[ "$GITHUB_REF_NAME" = Nihilys6.12.96 ]]; then
+            git -C AnyKernel3 checkout --detach e1e9dce98430c5c6f231f7094a8c7f4ecaf50948
+          fi
           echo "AK3_TEMPLATE_COMMIT=$(git -C AnyKernel3 rev-parse --verify HEAD)" >> "$GITHUB_ENV"
           rm -rf AnyKernel3/.git
 
@@ -353,6 +363,12 @@ jobs:
           clone_with_retry https://github.com/ShirkNeko/SukiSU_patch.git SukiSU_patch
           echo "使用当前仓库补丁目录: $ZZH_PATCHES"
           clone_with_retry https://github.com/Numbersf/Action-Build.git Action-Build --depth=1
+          if [[ "$GITHUB_REF_NAME" = Nihilys6.12.96 ]]; then
+            git -C kernel_patches checkout --detach 70c394f16d82b0f85a4f07617630d82dde6d203c
+            git -C SukiSU_patch checkout --detach 4ee085a39e3c95e44c9cac7af040e83bf926e6fa
+            git -C Action-Build fetch --depth=1 origin af51d063a8d685d95609980116d6ed4fc82b43ae
+            git -C Action-Build checkout --detach af51d063a8d685d95609980116d6ed4fc82b43ae
+          fi
 
       - name: 初始化并同步内核源码
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -362,12 +378,21 @@ jobs:
           FORMATTED_BRANCH="${{ inputs.android_version }}-${{ inputs.kernel_version }}-${{ inputs.os_patch_level }}"
           echo "初始化 repo，分支: common-${FORMATTED_BRANCH}"
 
-          $REPO init --depth=1 -u https://android.googlesource.com/kernel/manifest -b common-${FORMATTED_BRANCH} --repo-rev=v2.16
+          manifest_ref="common-${FORMATTED_BRANCH}"
+          if [[ "$GITHUB_REF_NAME" = Nihilys6.12.96 ]]; then
+            test '${{ inputs.xiaomi17_pinned_manifest }}:${{ inputs.sub_level }}:${{ inputs.revision }}' = true:96:r00
+            test "$FORMATTED_BRANCH" = android16-6.12-2026-09
+            manifest_ref=e4ba0bdaf539d753d94b698dc7199989290bb3f0
+          fi
+          "$REPO" init --depth=1 -u https://android.googlesource.com/kernel/manifest -b "$manifest_ref" --repo-rev=v2.16
 
           DEFAULT_MANIFEST_PATH=.repo/manifests/default.xml
           REMOTE_BRANCH=$(git ls-remote https://android.googlesource.com/kernel/common ${FORMATTED_BRANCH})
 
-          if [ "${{ inputs.xiaomi17_pinned_manifest }}" = "true" ]; then
+          if [[ "$GITHUB_REF_NAME" = Nihilys6.12.96 ]]; then
+            cp "$GITHUB_WORKSPACE/data/xiaomi17/android16-6.12.96_r00.xml" "$DEFAULT_MANIFEST_PATH"
+            REMOTE_BRANCH=refs/tags/android16-6.12.96_r00
+          elif [ "${{ inputs.xiaomi17_pinned_manifest }}" = "true" ]; then
             if [[ "$FORMATTED_BRANCH" != android16-6.12-2026-03 ]]; then
               echo '::error::The Xiaomi 17 pinned manifest requires android16-6.12-2026-03'
               exit 1
@@ -474,14 +499,14 @@ jobs:
           git apply --check --whitespace=error "$patch"
           git apply --whitespace=error "$patch"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-sfi4-userdata-patch.sha256"
-          if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 ]]; then
+          if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 || "$GITHUB_REF_NAME" = Nihilys6.12.96 ]]; then
             patch="$GITHUB_WORKSPACE/data/xiaomi17/retention.patch"
             echo "73e51b9f8e7ba9a57b594e587d7f13deec61e7fd95cd286a1de860e3e6662b28  $patch" | sha256sum -c -
             git apply --check --whitespace=error "$patch"
             git apply --whitespace=error "$patch"
           fi
 
-          if [ "$GITHUB_REF_NAME" = nihilys-power69 ]; then
+          if [[ "$GITHUB_REF_NAME" = nihilys-power69 || "$GITHUB_REF_NAME" = Nihilys6.12.96 ]]; then
             patch="$GITHUB_WORKSPACE/data/xiaomi17/power69-intervals.patch"
             echo "5429334d615e2bd09f27704f8b357633d395eb20f510c14af62f441b70fa42c2  $patch" | sha256sum -c -
             git apply --check --whitespace=error "$patch"
@@ -535,14 +560,24 @@ jobs:
           git apply --check --whitespace=error "$patch"
           git apply --whitespace=error "$patch"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-lz4p-default-patch.sha256"
-          if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 ]]; then
+          if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 || "$GITHUB_REF_NAME" = Nihilys6.12.96 ]]; then
             python3 "$GITHUB_WORKSPACE/scripts/install-batch.py" .
             patch="$GITHUB_WORKSPACE/data/xiaomi17/f2fs-ack.patch"
-            echo "052e3e70496d42f619282f25e10de96790ae2203405c98c27b8f46f89b18b096  $patch" | sha256sum -c -
+            expected=052e3e70496d42f619282f25e10de96790ae2203405c98c27b8f46f89b18b096
+            if [[ "$GITHUB_REF_NAME" = Nihilys6.12.96 ]]; then
+              patch="$GITHUB_WORKSPACE/data/xiaomi17/f2fs-ack-6.12.96.patch"
+              expected=b9da3da815b0d0472a42c5c5ec6bde0b9cd601ece93775dd27bc7f285f8f1a5e
+            fi
+            echo "$expected  $patch" | sha256sum -c -
             git apply --check "$patch"
             git apply "$patch"
             patch="$GITHUB_WORKSPACE/data/xiaomi17/dwc3-ack.patch"
-            echo "34d114000eec7138bc32924b09d5a62901d816a9191691ce4cbc1ec075c214c5  $patch" | sha256sum -c -
+            expected=34d114000eec7138bc32924b09d5a62901d816a9191691ce4cbc1ec075c214c5
+            if [[ "$GITHUB_REF_NAME" = Nihilys6.12.96 ]]; then
+              patch="$GITHUB_WORKSPACE/data/xiaomi17/dwc3-ack-6.12.96.patch"
+              expected=8d227229e3115803dca01e64055200e63fd8d3e9e3fcc8e9e0e2bf1ac415b2f0
+            fi
+            echo "$expected  $patch" | sha256sum -c -
             git apply --check "$patch"
             git apply "$patch"
             # Nihilys Ultimate defaults to ADIOS on queues that permit scheduling.
@@ -582,6 +617,11 @@ jobs:
           if [[ -f "$KERNEL_ROOT/common/Makefile" ]]; then
             EXTRACTED=$(grep '^SUBLEVEL = ' "$KERNEL_ROOT/common/Makefile" | awk '{print $3}')
             [[ -n "$EXTRACTED" ]] && ACTUAL_SUBLEVEL="$EXTRACTED"
+          fi
+          if [[ "$GITHUB_REF_NAME" = Nihilys6.12.96 ]]; then
+            test "$(git -C "$KERNEL_ROOT/common" rev-parse HEAD)" = d92f18cbe9475320a68161cab398efe4e7452f2e
+            grep -Fx 'SUBLEVEL = 96' "$KERNEL_ROOT/common/Makefile"
+            grep -Fx 'KMI_GENERATION=6' "$KERNEL_ROOT/common/build.config.constants"
           fi
           echo "ACTUAL_SUBLEVEL=$ACTUAL_SUBLEVEL" >> $GITHUB_ENV
           echo "实际子版本号: $ACTUAL_SUBLEVEL"
@@ -2127,7 +2167,7 @@ jobs:
                   fi
                   if [ "${{ inputs.xiaomi17_lz4p_crypto }}" = true ]; then
                     bash common/scripts/config --file "$FRAG" --enable NOVA_CRYPTO_LZ4P || exit 1
-                    if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 ]] && [ "${{ inputs.xiaomi17_lz4p_default }}" = true ]; then
+                    if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 || "$GITHUB_REF_NAME" = Nihilys6.12.96 ]] && [ "${{ inputs.xiaomi17_lz4p_default }}" = true ]; then
                       bash common/scripts/config --file "$FRAG" --enable LRU_GEN --enable LRU_GEN_ENABLED --enable MQ_IOSCHED_ADIOS || exit 1
                     fi
                   fi
@@ -2171,6 +2211,8 @@ jobs:
                   done
                   cat "$report"
                 fi
+                opt_sublevel=69
+                [[ "$GITHUB_REF_NAME" != Nihilys6.12.96 ]] || opt_sublevel=96
                 if [ "${{ inputs.mlgo_oryon1 }}" = true ]; then
                   tc=prebuilts/clang/host/linux-x86
                   rev=70a12c4fe88940ab2b0e6d763492dffa2f07e15a
@@ -2181,11 +2223,11 @@ jobs:
                   git -C "$tc" checkout "$rev" -- clang-r547379 || exit 1
                   sed -i 's/^CLANG_VERSION=r536225$/CLANG_VERSION=r547379/' common/build.config.constants || exit 1
                   grep -qx 'CLANG_VERSION=r547379' common/build.config.constants || exit 1
-                  python3 "$GITHUB_WORKSPACE/scripts/enable-regalloc.py" common "$tc/clang-r547379/bin/clang" --oryon-1 || exit 1
+                  python3 "$GITHUB_WORKSPACE/scripts/enable-regalloc.py" --sublevel "$opt_sublevel" common "$tc/clang-r547379/bin/clang" --oryon-1 || exit 1
                 elif [ "${{ inputs.mlgo_regalloc }}" = true ]; then
                   compilers=(prebuilts/clang/host/linux-x86/clang-r536225*/bin/clang)
                   [ "${#compilers[@]}" -eq 1 ] || exit 1
-                  python3 "$GITHUB_WORKSPACE/scripts/enable-regalloc.py" common "${compilers[0]}" || exit 1
+                  python3 "$GITHUB_WORKSPACE/scripts/enable-regalloc.py" --sublevel "$opt_sublevel" common "${compilers[0]}" || exit 1
                 fi
                 tools/bazel build --disk_cache=/home/runner/.cache/bazel --config=fast $LTO_FLAG $FRAG_FLAG //common:kernel_aarch64_dist || exit 1
                 strings ./bazel-bin/common/kernel_aarch64/Image | grep 'Linux version'
@@ -2210,7 +2252,13 @@ jobs:
                     strings "$IMAGE" | grep -E "Linux version 6\.12\.[0-9]+-android16-${KMI_GENERATION}(-| )"
                   fi
                   common/scripts/extract-ikconfig "$IMAGE" > "$LOG_DIR/standby-effective.config"
-                  grep -Fx 'CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y' "$LOG_DIR/standby-effective.config"
+                  grep -Fx 'CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y' "$LOG_DIR/standby-effective.config" || exit 1
+                  if [[ "$GITHUB_REF_NAME" = Nihilys6.12.96 ]]; then
+                    for option in LRU_GEN LRU_GEN_ENABLED MQ_IOSCHED_ADIOS; do
+                      grep -Fx "CONFIG_${option}=y" "$LOG_DIR/standby-effective.config" || exit 1
+                    done
+                    LC_ALL=C grep -aEq 'Linux version 6\.12\.96[- ]' "$IMAGE" || exit 1
+                  fi
                   if [ "${{ inputs.xiaomi17_sfi }}" = "true" ]; then
                     grep -Fx 'CONFIG_NOVA_XIAOMI_BLK_SFI=y' "$LOG_DIR/standby-effective.config" || exit 1
                     LC_ALL=C grep -aFq 'sfi_tag_limit_threshold' "$IMAGE" || exit 1
