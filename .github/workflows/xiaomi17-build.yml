@@ -1,4 +1,4 @@
-name: Nihilys6.12.96
+name: Nihilys6.12.120
 permissions:
   contents: write
   actions: write
@@ -16,7 +16,7 @@ on:
 
 jobs:
   build-custom-kernel:
-    name: Nihilys6.12.96 · SukiSU-Nova + SUSFS + KPM
+    name: Nihilys6.12.120 · SukiSU-Nova + SUSFS
     needs: [get-ksu-manager]
     # 管理器任务成功后再开始内核构建。
     if: ${{ success() }}
@@ -25,8 +25,8 @@ jobs:
     with:
       android_version: android16
       kernel_version: ${{ '6.12' }}
-      sub_level: "96"
-      os_patch_level: "2026-09"
+      sub_level: "120"
+      os_patch_level: "lts"
       revision: "r00"
       ksu_variant: ${{ 'SukiSU-Nova' }}
       build_channel: ${{ '正式 (Release)' }}
@@ -50,9 +50,9 @@ jobs:
       use_zram: ${{ false }}
       use_bbg: ${{ false }}
       use_net_enhance: ${{ true }}
-      use_kpm: true
+      use_kpm: false
       use_rekernel: ${{ false || false }}
-      use_nomount: ${{ false || false }}
+      use_nomount: false
       cve_2026_43499_patch: ${{ false }}
       supp_op: ${{ false || false }}
       enable_susfs: ${{ '关闭' != '禁用SUSFS' && '关闭' != '禁用KSU' }}
@@ -69,12 +69,12 @@ jobs:
       kernelsu_variant: ${{ 'SukiSU-Nova' }}
       build_channel: ${{ '正式 (Release)' }}
       ksu_mode: ${{ '关闭' }}
-      use_nomount: ${{ false || false }}
+      use_nomount: false
       use_zram: ${{ false }}
       use_bbg: ${{ false }}
       use_net_enhance: ${{ true }}
       use_rekernel: ${{ false }}
-      use_kpm: true
+      use_kpm: false
       cve_2026_43499_patch: ${{ false }}
       droidspaces: ${{ startsWith('off', '678') && '678' || startsWith('off', '123') && '123' || startsWith('off', '345') && '345' || 'off' }}
       droidspaces_ntsync: ${{ contains('off', 'NTSync') }}
