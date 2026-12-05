@@ -478,6 +478,17 @@ jobs:
           PY
           fi
 
+          if [[ "$GITHUB_REF_NAME" = Nihilys6.12.96 ]]; then
+            test '${{ inputs.mlgo_oryon1 }}:${{ inputs.mlgo_regalloc }}:${{ inputs.use_kpm }}' = true:false:true
+            python3 - <<'PY'
+          from pathlib import Path
+          p = Path('common/BUILD.bazel')
+          s = p.read_text()
+          anchor = 'name = "kernel_aarch64",\n    outs = DEFAULT_GKI_OUTS,'
+          assert s.count(anchor) == 1
+          p.write_text(s.replace(anchor, anchor[:-1] + ' + ["kernel/module/version.o", "kernel/module/.version.o.cmd"],'))
+          PY
+          fi
           echo "REMOTE_BRANCH=$REMOTE_BRANCH" >> $GITHUB_ENV
 
       - name: Preserve Power69 Tegra memory controller ABI
@@ -2529,6 +2540,20 @@ jobs:
             build-logs/xiaomi17-lz4p-tail-bounds-patch.sha256
             build-logs/xiaomi17-lz4p-default-patch.sha256
             build-logs/xiaomi17-vip-patch.sha256
+
+      - name: Recompute baseline and candidate module_layout evidence
+        if: github.ref_name == 'Nihilys6.12.96' && inputs.xiaomi17_pinned_manifest
+        working-directory: ${{ env.KERNEL_ROOT }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$GITHUB_WORKSPACE/scripts/compare-layout-evidence.sh"
+
+      - uses: actions/upload-artifact@v6
+        if: always() && github.ref_name == 'Nihilys6.12.96' && inputs.xiaomi17_pinned_manifest
+        with:
+          name: Baseline96-versus-120-module-layout
+          path: build-logs/layout-evidence/
+          if-no-files-found: warn
 
       - name: Upload GKI export CRC evidence
         if: inputs.standby_ab_group == 'B-on'
