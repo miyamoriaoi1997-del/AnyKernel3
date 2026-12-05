@@ -11,7 +11,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('common', type=pathlib.Path)
 parser.add_argument('clang', type=pathlib.Path)
 parser.add_argument('--oryon-1', action='store_true', help='Use the r547379 compiler selected for the Kleaf target and enable both experiments')
-parser.add_argument('--sublevel', type=int, choices=(69, 96), default=69,
+parser.add_argument('--sublevel', type=int, choices=(69, 96, 120), default=69,
                     help='Expected ACK 6.12 sublevel (default: 69)')
 args = parser.parse_args()
 clang = args.clang.resolve(strict=True)
