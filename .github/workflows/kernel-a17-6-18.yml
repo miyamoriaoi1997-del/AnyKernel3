@@ -1,0 +1,56 @@
+name: Pudding 6.18.32 source build
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  pudding:
+    if: github.ref == 'refs/heads/Nihilys6.18.32'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare hosted runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo apt-get update -qq
+          sudo apt-get install -y erofs-utils kmod libelf-dev lz4
+          df -h .
+      - name: Sync Lineage platform and pinned pudding sources
+        run: python3 sync.py "$RUNNER_TEMP/kernel"
+      - name: Build pudding_perf_dist
+        working-directory: ${{ runner.temp }}/kernel
+        run: |
+          tools/bazel run --cpu=arm64 --repo_manifest="$PWD:$GITHUB_WORKSPACE/kleaf-manifest.xml" --config=stamp --//build/kernel/kleaf:allow_ddk_unsafe_headers //vendor/qcom/sm8850:pudding_perf_dist -- --destdir="$RUNNER_TEMP/pudding-dist"
+      - name: Lay out and verify matching Image and modules
+        run: |
+          set -euo pipefail
+          ref=b735911f9c372716008237a3476aa382b7fb6223
+          layout="$RUNNER_TEMP/layout"
+          git init "$layout"
+          git -C "$layout" remote add origin https://github.com/xiaomi17-pudding-dev/device_xiaomi_pudding-kernel
+          git -C "$layout" fetch --filter=blob:none --depth=1 origin "$ref"
+          git -C "$layout" checkout FETCH_HEAD -- generate-modules.py stock
+          python3 "$layout/generate-modules.py" "$RUNNER_TEMP/pudding-dist" | tee placement.txt
+          out="$RUNNER_TEMP/built"
+          mkdir "$out"
+          cp "$RUNNER_TEMP/pudding-dist/Image" "$out/"
+          cp -a "$layout"/{vendor_ramdisk,vendor_dlkm,system_dlkm} "$out/"
+          python3 verify.py "$out"
+          cp resolved-sources.tsv placement.txt "$out/"
+          (cd "$out" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          tar -C "$out" -cf pudding-source.tar Image vendor_ramdisk vendor_dlkm system_dlkm SHA256SUMS resolved-sources.tsv placement.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pudding-6.18.32-${{ github.run_id }}-${{ github.run_attempt }}
+          path: pudding-source.tar
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: source-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            resolved-sources.tsv
+            kleaf-manifest.xml
+            placement.txt
