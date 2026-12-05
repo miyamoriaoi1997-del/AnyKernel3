@@ -755,6 +755,9 @@ jobs:
             fi
           fi
 
+          if [[ "$GITHUB_REF_NAME" = Nihilys6.12.120 ]]; then
+            BRANCH=ff3502b14d701d4151d8d77caa8360ceca1a1967
+          fi
           echo "BRANCH=$BRANCH" >> $GITHUB_ENV
           echo "KSU 分支: $BRANCH"
 
@@ -770,6 +773,9 @@ jobs:
             "SukiSU-Nova")
               echo "添加 ${{ inputs.ksu_variant }}..."
               curl -LSs "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" | bash -s -- "$BRANCH"
+              if [[ "$GITHUB_REF_NAME" = Nihilys6.12.120 ]]; then
+                test "$(git -C KernelSU rev-parse HEAD)" = ff3502b14d701d4151d8d77caa8360ceca1a1967
+              fi
               # 内核侧 KSU 版本对齐官方最新上传 Manager 构建（30000 + main 提交数 + 996）。
               # 上游 kernel/kbuild-config/version.mk 已按 REPO_BRANCH（默认 main）的提交数计算，
               # 与按 main 构建的管理器天然一致，因此只需确认该提交可用，无需再改写源码。
@@ -959,6 +965,9 @@ jobs:
                 git -C susfs4ksu checkout "$CUSTOM_COMMIT"
               fi
             fi
+          fi
+          if [[ "$GITHUB_REF_NAME" = Nihilys6.12.120 ]]; then
+            git -C susfs4ksu checkout --detach 6fad341f99050199f34c523ab0605e0a6395f0e6
           fi
           echo "SUSFS 实际提交: $(git -C susfs4ksu rev-parse HEAD)"
           SUSFS_LATEST_COMMIT_DATE=$(git -C susfs4ksu log -1 --date=format:'%Y-%m-%d %H:%M:%S %z' --format='%cd')
@@ -2198,6 +2207,9 @@ jobs:
                   if [ "${{ inputs.xiaomi17_sfi }}" = "true" ]; then
                     bash common/scripts/config --file "$FRAG" --enable NOVA_XIAOMI_BLK_SFI
                   fi
+                  if [[ "$GITHUB_REF_NAME" = Nihilys6.12.120 ]]; then
+                    bash common/scripts/config --file "$FRAG" --disable BLK_DEV_THROTTLING || exit 1
+                  fi
                   if [ "${{ inputs.xiaomi17_fast_discard }}" = true ]; then
                     bash common/scripts/config --file "$FRAG" --enable NOVA_UFS_FAST_DISCARD
                   fi
@@ -2290,11 +2302,12 @@ jobs:
                   common/scripts/extract-ikconfig "$IMAGE" > "$LOG_DIR/standby-effective.config"
                   grep -Fx 'CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y' "$LOG_DIR/standby-effective.config" || exit 1
                   if [[ "$GITHUB_REF_NAME" = Nihilys6.12.120 ]]; then
+                    grep -Fx '# CONFIG_BLK_DEV_THROTTLING is not set' "$LOG_DIR/standby-effective.config" || exit 1
                     if grep -Eq '^CONFIG_(KPM|NOMOUNT|MODULE_FORCE_LOAD)=[ym]$' "$LOG_DIR/standby-effective.config"; then
                       echo '::error::KPM, NoMount and forced module loading must stay disabled'
                       exit 1
                     fi
-                    for option in LRU_GEN LRU_GEN_ENABLED MQ_IOSCHED_ADIOS MODVERSIONS; do
+                    for option in LRU_GEN LRU_GEN_ENABLED MQ_IOSCHED_ADIOS MODVERSIONS MODULE_SIG; do
                       grep -Fx "CONFIG_${option}=y" "$LOG_DIR/standby-effective.config" || exit 1
                     done
                     LC_ALL=C grep -aEq 'Linux version 6\.12\.120-android16-7[- ]' "$IMAGE" || exit 1
@@ -2545,6 +2558,32 @@ jobs:
             build-logs/xiaomi17-lz4p-tail-bounds-patch.sha256
             build-logs/xiaomi17-lz4p-default-patch.sha256
             build-logs/xiaomi17-vip-patch.sha256
+
+      - name: Collect existing module version intermediates
+        if: github.ref_name == 'Nihilys6.12.120'
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          # Only inspect outputs left by the completed build. No rebuild or compiler flags.
+          dest="$GITHUB_WORKSPACE/build-logs/modversion-evidence"
+          mkdir -p "$dest"
+          execroot=$(realpath bazel-bin)
+          root="${execroot%%/execroot/*}"
+          find "$root" "$KERNEL_ROOT/out" -type f \( -path '*/kernel/module/version.symtypes' -o -path '*/kernel/module/version.o' -o -path '*/kernel/module/.version.o.cmd' \) -print0 2>/dev/null > "$RUNNER_TEMP/modversion-paths" || true
+          while IFS= read -r -d '' file; do
+            hash=$(sha256sum "$file" | cut -d' ' -f1)
+            out="$hash-${file##*/}"
+            cp "$file" "$dest/$out"
+            printf '%s\t%s\n' "$out" "$file" >> "$dest/index.tsv"
+          done < "$RUNNER_TEMP/modversion-paths"
+          test -s "$dest/index.tsv" || echo 'No retained version intermediates found' > "$dest/index.tsv"
+
+      - name: Upload module version intermediates
+        if: github.ref_name == 'Nihilys6.12.120'
+        uses: actions/upload-artifact@v6
+        with:
+          name: Module-version-intermediates
+          path: build-logs/modversion-evidence/
+          if-no-files-found: error
 
       - name: Upload GKI export CRC evidence
         if: inputs.standby_ab_group == 'B-on'
