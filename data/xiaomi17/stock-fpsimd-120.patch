@@ -1,0 +1,190 @@
+diff --git a/arch/arm64/include/asm/neon.h b/arch/arm64/include/asm/neon.h
+index b13dc45..34158d6 100644
+--- a/arch/arm64/include/asm/neon.h
++++ b/arch/arm64/include/asm/neon.h
+@@ -13,14 +13,9 @@
+ 
+ #define cpu_has_neon()		system_supports_fpsimd()
+ 
+-void __kernel_neon_begin(struct user_fpsimd_state *);
+-void __kernel_neon_end(struct user_fpsimd_state *);
+-
+-#define kernel_neon_begin()  do {			\
+-	struct user_fpsimd_state __uninitialized __st;	\
+-	__kernel_neon_begin(&__st)
+-
+-#define kernel_neon_end()    \
+-	__kernel_neon_end(&__st); } while (0)
++void __kernel_neon_begin(struct user_fpsimd_state *state);
++void __kernel_neon_end(struct user_fpsimd_state *state);
++void kernel_neon_begin(void);
++void kernel_neon_end(void);
+ 
+ #endif /* ! __ASM_NEON_H */
+diff --git a/arch/arm64/include/asm/processor.h b/arch/arm64/include/asm/processor.h
+index 9f70923..7ff478e 100644
+--- a/arch/arm64/include/asm/processor.h
++++ b/arch/arm64/include/asm/processor.h
+@@ -171,12 +171,7 @@ struct thread_struct {
+ 	unsigned long		fault_code;	/* ESR_EL1 value */
+ 	struct debug_info	debug;		/* debugging */
+ 
+-	/*
+-	 * Set [cleared] by kernel_neon_begin() [kernel_neon_end()] to the
+-	 * address of a caller provided buffer that will be used to preserve a
+-	 * task's kernel mode FPSIMD state while it is scheduled out.
+-	 */
+-	struct user_fpsimd_state	*kernel_fpsimd_state;
++	struct user_fpsimd_state	kernel_fpsimd_state;
+ 	unsigned int			kernel_fpsimd_cpu;
+ #ifdef CONFIG_ARM64_PTR_AUTH
+ 	struct ptrauth_keys_user	keys_user;
+diff --git a/arch/arm64/kernel/fpsimd.c b/arch/arm64/kernel/fpsimd.c
+index 7aa84ac..6e1ded3 100644
+--- a/arch/arm64/kernel/fpsimd.c
++++ b/arch/arm64/kernel/fpsimd.c
+@@ -1571,23 +1571,21 @@ static void fpsimd_load_kernel_state(struct task_struct *task)
+ 	 * Elide the load if this CPU holds the most recent kernel mode
+ 	 * FPSIMD context of the current task.
+ 	 */
+-	if (last->st == task->thread.kernel_fpsimd_state &&
++	if (last->st == &task->thread.kernel_fpsimd_state &&
+ 	    task->thread.kernel_fpsimd_cpu == smp_processor_id())
+ 		return;
+ 
+-	fpsimd_load_state(task->thread.kernel_fpsimd_state);
++	fpsimd_load_state(&task->thread.kernel_fpsimd_state);
+ }
+ 
+ static void fpsimd_save_kernel_state(struct task_struct *task)
+ {
+ 	struct cpu_fp_state cpu_fp_state = {
+-		.st		= task->thread.kernel_fpsimd_state,
++		.st		= &task->thread.kernel_fpsimd_state,
+ 		.to_save	= FP_STATE_FPSIMD,
+ 	};
+ 
+-	BUG_ON(!cpu_fp_state.st);
+-
+-	fpsimd_save_state(task->thread.kernel_fpsimd_state);
++	fpsimd_save_state(&task->thread.kernel_fpsimd_state);
+ 	fpsimd_bind_state_to_cpu(&cpu_fp_state);
+ 
+ 	task->thread.kernel_fpsimd_cpu = smp_processor_id();
+@@ -1858,7 +1856,6 @@ void fpsimd_update_current_state(struct user_fpsimd_state const *state)
+ void fpsimd_flush_task_state(struct task_struct *t)
+ {
+ 	t->thread.fpsimd_cpu = NR_CPUS;
+-	t->thread.kernel_fpsimd_state = NULL;
+ 	/*
+ 	 * If we don't support fpsimd, bail out after we have
+ 	 * reset the fpsimd_cpu for this task and clear the
+@@ -1918,19 +1915,12 @@ void fpsimd_save_and_flush_cpu_state(void)
+  *
+  * The caller may freely use the FPSIMD registers until kernel_neon_end() is
+  * called.
+- *
+- * Unless called from non-preemptible task context, @state must point to a
+- * caller provided buffer that will be used to preserve the task's kernel mode
+- * FPSIMD context when it is scheduled out, or if it is interrupted by kernel
+- * mode FPSIMD occurring in softirq context. May be %NULL otherwise.
+  */
+-void __kernel_neon_begin(struct user_fpsimd_state *state)
++void kernel_neon_begin(void)
+ {
+ 	if (WARN_ON(!system_supports_fpsimd()))
+ 		return;
+ 
+-	WARN_ON((preemptible() || in_serving_softirq()) && !state);
+-
+ 	BUG_ON(!may_use_simd());
+ 
+ 	get_cpu_fpsimd_context();
+@@ -1938,7 +1928,7 @@ void __kernel_neon_begin(struct user_fpsimd_state *state)
+ 	/* Save unsaved fpsimd state, if any: */
+ 	if (test_thread_flag(TIF_KERNEL_FPSTATE)) {
+ 		BUG_ON(IS_ENABLED(CONFIG_PREEMPT_RT) || !in_serving_softirq());
+-		fpsimd_save_state(state);
++		fpsimd_save_kernel_state(current);
+ 	} else {
+ 		fpsimd_save_user_state();
+ 
+@@ -1959,16 +1949,8 @@ void __kernel_neon_begin(struct user_fpsimd_state *state)
+ 		 * mode in task context. So in this case, setting the flag here
+ 		 * is always appropriate.
+ 		 */
+-		if (IS_ENABLED(CONFIG_PREEMPT_RT) || !in_serving_softirq()) {
+-			/*
+-			 * Record the caller provided buffer as the kernel mode
+-			 * FP/SIMD buffer for this task, so that the state can
+-			 * be preserved and restored on a context switch.
+-			 */
+-			WARN_ON(current->thread.kernel_fpsimd_state != NULL);
+-			current->thread.kernel_fpsimd_state = state;
++		if (IS_ENABLED(CONFIG_PREEMPT_RT) || !in_serving_softirq())
+ 			set_thread_flag(TIF_KERNEL_FPSTATE);
+-		}
+ 	}
+ 
+ 	/* Invalidate any task state remaining in the fpsimd regs: */
+@@ -1976,40 +1958,45 @@ void __kernel_neon_begin(struct user_fpsimd_state *state)
+ 
+ 	put_cpu_fpsimd_context();
+ }
+-EXPORT_SYMBOL_GPL(__kernel_neon_begin);
++EXPORT_SYMBOL_GPL(kernel_neon_begin);
+ 
+ /*
+- * __kernel_neon_end(): give the CPU FPSIMD registers back to the current task
++ * kernel_neon_end(): give the CPU FPSIMD registers back to the current task
+  *
+  * Must be called from a context in which kernel_neon_begin() was previously
+  * called, with no call to kernel_neon_end() in the meantime.
+  *
+  * The caller must not use the FPSIMD registers after this function is called,
+  * unless kernel_neon_begin() is called again in the meantime.
+- *
+- * The value of @state must match the value passed to the preceding call to
+- * kernel_neon_begin().
+  */
+-void __kernel_neon_end(struct user_fpsimd_state *state)
++void kernel_neon_end(void)
+ {
+ 	if (!system_supports_fpsimd())
+ 		return;
+ 
+-	if (!test_thread_flag(TIF_KERNEL_FPSTATE))
+-		return;
+-
+ 	/*
+ 	 * If we are returning from a nested use of kernel mode FPSIMD, restore
+ 	 * the task context kernel mode FPSIMD state. This can only happen when
+ 	 * running in softirq context on non-PREEMPT_RT.
+ 	 */
+-	if (!IS_ENABLED(CONFIG_PREEMPT_RT) && in_serving_softirq()) {
+-		fpsimd_load_state(state);
+-	} else {
++	if (!IS_ENABLED(CONFIG_PREEMPT_RT) && in_serving_softirq() &&
++	    test_thread_flag(TIF_KERNEL_FPSTATE))
++		fpsimd_load_kernel_state(current);
++	else
+ 		clear_thread_flag(TIF_KERNEL_FPSTATE);
+-		WARN_ON(current->thread.kernel_fpsimd_state != state);
+-		current->thread.kernel_fpsimd_state = NULL;
+-	}
++}
++EXPORT_SYMBOL_GPL(kernel_neon_end);
++
++/* Newer scoped and EFI callers use the same per-task save area. */
++void __kernel_neon_begin(struct user_fpsimd_state *state)
++{
++	kernel_neon_begin();
++}
++EXPORT_SYMBOL_GPL(__kernel_neon_begin);
++
++void __kernel_neon_end(struct user_fpsimd_state *state)
++{
++	kernel_neon_end();
+ }
+ EXPORT_SYMBOL_GPL(__kernel_neon_end);
+ 

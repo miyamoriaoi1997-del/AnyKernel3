@@ -501,6 +501,18 @@ jobs:
           git apply --check --whitespace=error "$patch"
           git apply --whitespace=error "$patch"
 
+      - name: Apply stock FPSIMD layout candidate
+        if: github.ref_name == 'Nihilys6.12.120' && inputs.xiaomi17_pinned_manifest
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          test "$(git rev-parse HEAD)" = 6339582103a28c3dea889354c32b3e7b720a392c
+          patch="$GITHUB_WORKSPACE/data/xiaomi17/stock-fpsimd-120.patch"
+          expected=85fa89b4467ebd541834e76b644258c3b89725b2c99ea85631422790d164b290
+          echo "$expected  $patch" | sha256sum -c -
+          git apply --check --whitespace=error "$patch"
+          git apply --whitespace=error "$patch"
+          git apply --reverse --check "$patch"
+
       - name: Apply Xiaomi 17 SFI candidate
         if: inputs.xiaomi17_sfi
         working-directory: ${{ env.KERNEL_ROOT }}/common
