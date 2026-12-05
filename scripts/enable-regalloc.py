@@ -11,6 +11,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('common', type=pathlib.Path)
 parser.add_argument('clang', type=pathlib.Path)
 parser.add_argument('--oryon-1', action='store_true', help='Use the r547379 compiler selected for the Kleaf target and enable both experiments')
+parser.add_argument('--sublevel', type=int, choices=(69, 96), default=69,
+                    help='Expected ACK 6.12 sublevel (default: 69)')
 args = parser.parse_args()
 clang = args.clang.resolve(strict=True)
 version = subprocess.check_output([clang, '--version'], text=True)
@@ -21,9 +23,9 @@ elif 'b3a530ec65371466' not in version or '19.0.1' not in version:
     raise SystemExit('Expected SFI4 Android clang 19.0.1 b3a530ec65371466')
 makefile = args.common / 'Makefile'
 data = makefile.read_bytes()
-for key, value in [('VERSION', 6), ('PATCHLEVEL', 12), ('SUBLEVEL', 69)]:
+for key, value in [('VERSION', 6), ('PATCHLEVEL', 12), ('SUBLEVEL', args.sublevel)]:
     if not re.search(fr'^{key} = {value}$'.encode(), data, re.M):
-        raise SystemExit('Expected a prepared 6.12.69 kernel tree')
+        raise SystemExit(f'Expected a prepared 6.12.{args.sublevel} kernel tree')
 flag = b'-mllvm -regalloc-enable-advisor=release'
 if args.oryon_1:
     flag += b' -mtune=oryon-1'
