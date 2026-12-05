@@ -1,4 +1,4 @@
-name: Xiaomi 17 Nova power candidate
+name: Xiaomi 17 Nihilys-Boeffla-beta1
 permissions:
   contents: write
   actions: write
@@ -8,7 +8,7 @@ on:
       mlgo_oryon1:
         description: Build SFI4 with Android r547379, MLGO and Oryon-1 tuning
         type: boolean
-        default: false
+        default: true
       mlgo_regalloc:
         description: Enable the SFI4 MLGO register allocation experiment
         type: boolean
@@ -165,7 +165,7 @@ jobs:
           PY
 
   build-custom-kernel:
-    name: Nova SFI4 with LZ4P default and opt-in UFS UNMAP
+    name: Build Nihilys-Boeffla-beta1 boot package
     needs: [resolve-version, get-ksu-manager]
     # 管理器拉取失败时不阻塞内核构建（ksuCommit 为空则内核跟随 main HEAD）
     if: ${{ !cancelled() && needs.resolve-version.result == 'success' }}

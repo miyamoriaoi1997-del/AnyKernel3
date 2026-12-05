@@ -301,6 +301,12 @@ jobs:
           git clone $AOSP_MIRROR/kernel/prebuilts/build-tools -b $BRANCH --depth 1 kernel-build-tools
           git clone $AOSP_MIRROR/platform/system/tools/mkbootimg -b $BRANCH --depth 1 mkbootimg
 
+      - name: Restore Power69 packaging tools
+        if: github.ref == 'refs/heads/nihilys-boeffla-beta1'
+        run: |
+          bash "$GITHUB_WORKSPACE/scripts/pin-power69-source.sh" kernel-build-tools
+          bash "$GITHUB_WORKSPACE/scripts/pin-power69-source.sh" mkbootimg
+
       - name: 生成签名密钥
         run: |
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 > $BOOT_SIGN_KEY_PATH
@@ -345,6 +351,7 @@ jobs:
 
           echo "克隆 AnyKernel3..."
           clone_with_retry https://github.com/WildKernels/AnyKernel3.git AnyKernel3 -b "$ANYKERNEL_BRANCH"
+          bash "$GITHUB_WORKSPACE/scripts/pin-power69-source.sh" AnyKernel3
           echo "AK3_TEMPLATE_COMMIT=$(git -C AnyKernel3 rev-parse --verify HEAD)" >> "$GITHUB_ENV"
           rm -rf AnyKernel3/.git
 
@@ -353,6 +360,13 @@ jobs:
           clone_with_retry https://github.com/ShirkNeko/SukiSU_patch.git SukiSU_patch
           echo "使用当前仓库补丁目录: $ZZH_PATCHES"
           clone_with_retry https://github.com/Numbersf/Action-Build.git Action-Build --depth=1
+
+      - name: Restore Power69 patch sources
+        if: github.ref == 'refs/heads/nihilys-boeffla-beta1'
+        run: |
+          for repo in kernel_patches SukiSU_patch Action-Build; do
+            bash "$GITHUB_WORKSPACE/scripts/pin-power69-source.sh" "$repo"
+          done
 
       - name: 初始化并同步内核源码
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -474,14 +488,14 @@ jobs:
           git apply --check --whitespace=error "$patch"
           git apply --whitespace=error "$patch"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-sfi4-userdata-patch.sha256"
-          if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 ]]; then
+          if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 || "$GITHUB_REF_NAME" = nihilys-boeffla-beta1 ]]; then
             patch="$GITHUB_WORKSPACE/data/xiaomi17/retention.patch"
             echo "73e51b9f8e7ba9a57b594e587d7f13deec61e7fd95cd286a1de860e3e6662b28  $patch" | sha256sum -c -
             git apply --check --whitespace=error "$patch"
             git apply --whitespace=error "$patch"
           fi
 
-          if [ "$GITHUB_REF_NAME" = nihilys-power69 ]; then
+          if [[ "$GITHUB_REF_NAME" = nihilys-power69 || "$GITHUB_REF_NAME" = nihilys-boeffla-beta1 ]]; then
             patch="$GITHUB_WORKSPACE/data/xiaomi17/power69-intervals.patch"
             echo "5429334d615e2bd09f27704f8b357633d395eb20f510c14af62f441b70fa42c2  $patch" | sha256sum -c -
             git apply --check --whitespace=error "$patch"
@@ -535,7 +549,7 @@ jobs:
           git apply --check --whitespace=error "$patch"
           git apply --whitespace=error "$patch"
           sha256sum "$patch" > "$GITHUB_WORKSPACE/build-logs/xiaomi17-lz4p-default-patch.sha256"
-          if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 ]]; then
+          if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 || "$GITHUB_REF_NAME" = nihilys-boeffla-beta1 ]]; then
             python3 "$GITHUB_WORKSPACE/scripts/install-batch.py" .
             patch="$GITHUB_WORKSPACE/data/xiaomi17/f2fs-ack.patch"
             echo "052e3e70496d42f619282f25e10de96790ae2203405c98c27b8f46f89b18b096  $patch" | sha256sum -c -
@@ -563,6 +577,13 @@ jobs:
             printf '\nobj-$(CONFIG_MQ_IOSCHED_ADIOS) += adios.o\n' >> block/Makefile
             sha256sum block/blk-core.c crypto/lz4p-crypto.c crypto/lz4p/lz4p-batch-*.inc > "$GITHUB_WORKSPACE/build-logs/xiaomi17-lz4p-batch.sha256"
           fi
+
+      - name: Install Boeffla wakeup-source controls
+        if: github.ref == 'refs/heads/nihilys-boeffla-beta1'
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          test '${{ inputs.xiaomi17_pinned_manifest }}:${{ inputs.mlgo_oryon1 }}:${{ inputs.xiaomi17_lz4p_default }}:${{ inputs.standby_ab_group }}' = 'true:true:true:B-on'
+          python3 "$GITHUB_WORKSPACE/scripts/install-boeffla.py" .
 
       - name: Apply Xiaomi 17 opt-in F2FS VIP File port
         if: inputs.xiaomi17_vip
@@ -694,6 +715,7 @@ jobs:
             "SukiSU-Nova")
               echo "添加 ${{ inputs.ksu_variant }}..."
               curl -LSs "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" | bash -s -- "$BRANCH"
+              bash "$GITHUB_WORKSPACE/scripts/pin-power69-source.sh" KernelSU
               # 内核侧 KSU 版本对齐官方最新上传 Manager 构建（30000 + main 提交数 + 996）。
               # 上游 kernel/kbuild-config/version.mk 已按 REPO_BRANCH（默认 main）的提交数计算，
               # 与按 main 构建的管理器天然一致，因此只需确认该提交可用，无需再改写源码。
@@ -884,6 +906,7 @@ jobs:
               fi
             fi
           fi
+          bash "$GITHUB_WORKSPACE/scripts/pin-power69-source.sh" susfs4ksu
           echo "SUSFS 实际提交: $(git -C susfs4ksu rev-parse HEAD)"
           SUSFS_LATEST_COMMIT_DATE=$(git -C susfs4ksu log -1 --date=format:'%Y-%m-%d %H:%M:%S %z' --format='%cd')
           echo "SUSFS_LATEST_COMMIT_DATE=$SUSFS_LATEST_COMMIT_DATE" >> "$GITHUB_ENV"
@@ -926,6 +949,9 @@ jobs:
           fi
           if [ "${{ inputs.xiaomi17_vip }}" = true ]; then
             AK3_NAME="${AK3_NAME}-VIP-experimental"
+          fi
+          if [[ "$GITHUB_REF_NAME" = nihilys-boeffla-beta1 ]]; then
+            AK3_NAME=Nihilys-Boeffla-beta1
           fi
           echo "AK3_NAME=$AK3_NAME" >> $GITHUB_ENV
           echo "AnyKernel3 命名: $AK3_NAME"
@@ -2086,6 +2112,10 @@ jobs:
                     printf '%s %s\n' "$item" "$id"
                   done
                 } > "$LOG_DIR/standby-sources.txt"
+                if [[ "$GITHUB_REF_NAME" = nihilys-boeffla-beta1 ]]; then
+                  # Power69 run 47341586434: all eight source revisions, excluding the workflow commit.
+                  tail -n +2 "$LOG_DIR/standby-sources.txt" | sha256sum | grep -q '^cda55d8357a76bcefa71c16d97b18519ffbd0c89f551c0c8ba5f4b601018fd07 ' || exit 1
+                fi
               fi
               sed -i 's/BUILD_SYSTEM_DLKM=1/BUILD_SYSTEM_DLKM=0/' ./common/build.config.gki.aarch64
               sed -i '/MODULES_ORDER=android\/gki_aarch64_modules/d' ./common/build.config.gki.aarch64
@@ -2127,7 +2157,7 @@ jobs:
                   fi
                   if [ "${{ inputs.xiaomi17_lz4p_crypto }}" = true ]; then
                     bash common/scripts/config --file "$FRAG" --enable NOVA_CRYPTO_LZ4P || exit 1
-                    if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 ]] && [ "${{ inputs.xiaomi17_lz4p_default }}" = true ]; then
+                    if [[ "$GITHUB_REF_NAME" = nova-sfi4-lz4p-batch || "$GITHUB_REF_NAME" = nihilys-power69 || "$GITHUB_REF_NAME" = nihilys-boeffla-beta1 ]] && [ "${{ inputs.xiaomi17_lz4p_default }}" = true ]; then
                       bash common/scripts/config --file "$FRAG" --enable LRU_GEN --enable LRU_GEN_ENABLED --enable MQ_IOSCHED_ADIOS || exit 1
                     fi
                   fi
@@ -2211,6 +2241,15 @@ jobs:
                   fi
                   common/scripts/extract-ikconfig "$IMAGE" > "$LOG_DIR/standby-effective.config"
                   grep -Fx 'CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y' "$LOG_DIR/standby-effective.config"
+                  if [[ "$GITHUB_REF_NAME" = nihilys-boeffla-beta1 ]]; then
+                    # Compare with the release, active config and complete export table of Power69 run 47341586434.
+                    LC_ALL=C grep -aEq 'Linux version 6\.12\.69-android16-6-g67990037d1dc2-ab[0-9]{8}-4k \(' "$IMAGE" || exit 1
+                    for attribute in boeffla_control boeffla_status; do
+                      LC_ALL=C grep -aFq "$attribute" "$IMAGE" || exit 1
+                    done
+                    grep '^CONFIG_' "$LOG_DIR/standby-effective.config" | LC_ALL=C sort | sha256sum | grep -q '^628cdb84f3c9a31f52485845a991ca2a6d84e3f676b20bb69babbd8f7664b5ef ' || exit 1
+                    LC_ALL=C sort "$SYMVERS" | sha256sum | grep -q '^ad7e1e45d91983c1bd243f557f72f724fb6480c447e6179c77bd151c6ce1f27a ' || exit 1
+                  fi
                   if [ "${{ inputs.xiaomi17_sfi }}" = "true" ]; then
                     grep -Fx 'CONFIG_NOVA_XIAOMI_BLK_SFI=y' "$LOG_DIR/standby-effective.config" || exit 1
                     LC_ALL=C grep -aFq 'sfi_tag_limit_threshold' "$IMAGE" || exit 1
