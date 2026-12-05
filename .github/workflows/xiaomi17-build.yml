@@ -5,6 +5,10 @@ permissions:
 on:
   workflow_dispatch:
     inputs:
+      baseline_cache_probe:
+        description: Inspect the original 47475447022 Bazel cache only
+        type: boolean
+        default: false
       mlgo_oryon1:
         description: Build SFI4 with Android r547379, MLGO and Oryon-1 tuning
         type: boolean
@@ -15,11 +19,34 @@ on:
         default: false
 
 jobs:
+  inspect-baseline-cache:
+    if: inputs.baseline_cache_probe && github.ref_name == 'Nihilys6.12.96'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v5
+        id: restore
+        with:
+          path: ~/.cache/bazel
+          key: android16-6.12-96-bazel-d2ee4ea872db47bec69b35e2b9c62ec9d8245e9d
+          fail-on-cache-miss: true
+      - run: |
+          test '${{ steps.restore.outputs.cache-hit }}' = true
+          python3 scripts/inspect-baseline-cache.py ~/.cache/bazel evidence
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Baseline96-module-version-cache
+          path: evidence/
+          if-no-files-found: error
   build-custom-kernel:
     name: Nihilys6.12.96 · SukiSU-Nova + SUSFS + KPM
     needs: [get-ksu-manager]
     # 管理器任务成功后再开始内核构建。
-    if: ${{ success() }}
+    if: ${{ success() && !inputs.baseline_cache_probe }}
     uses: ./.github/workflows/build.yml
     secrets: inherit
     with:
@@ -63,6 +90,7 @@ jobs:
 
   # 先拉取官方最新上传的 Manager 构建并输出其提交 SHA，供内核构建对齐
   get-ksu-manager:
+    if: ${{ !inputs.baseline_cache_probe }}
     uses: ./.github/workflows/get-manager.yml
     secrets: inherit
     with:
